@@ -1,0 +1,8 @@
+[submodule "3rdparty/FlashMLA"]
+	path = 3rdparty/FlashMLA
+	url = https://github.com/ly865623/FlashMLA.git
+	branch = ukernel
+[submodule "3rdparty/microbench-blackwell"]
+	path = 3rdparty/microbench-blackwell
+	url = https://github.com/ly865623/microbench-blackwell.git
+	branch = master

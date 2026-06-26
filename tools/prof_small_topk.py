@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""
+clock64-based per-workload ResMII vs RecMII profiler for FlashMLA's
+`fwd_for_small_topk/head128` prefill kernel.
+
+Requires flash_mla built with FLASHMLA_PROF_SMALL_TOPK=1 (see build instructions
+in docs/perf_model/2026-06-25-flashmla_small_topk_clock64_instrumentation-design.md).
+
+For each workload it:
+  1. resets the device clock64 buffer,
+  2. runs the prefill kernel once (the kernel records the first cluster's cta0,
+     first tile, per-inner-block stamps),
+  3. fetches the buffer and derives the pipeline timeline,
+  4. classifies the steady-state regime: resource bound (Fig A) vs RecMII
+     (Fig B, env1 P-tmem / env3 O-rescale).
+
+Stamp slots (per inner K-block k), all on cta0's single SM (same clock64 domain):
+  0 ISSUE_P   W8  : right before QK MMA (after P_empty+KV waits)
+  1 ISSUE_O   W8  : right before PV MMA (after S_O_full wait)   -> PV_k issue time
+  2 QK_DONE   WG3 : after bar_QK_done.wait               -> QK_k completion
+  3 P_EMPTY   WG3 : at bar_P_empty.arrive                -> softmax_k freed P
+  4 SV_DONE   WG3 : after bar_SV_done.wait               -> PV_{k-1} completion
+  5 S_O_FULL  WG3 : at bar_S_O_full.arrive               -> softmax_k late done
+  6 DID_RESCALE bit
+
+Index pairing (derived from the kernel's dependency distances):
+  T_QK[k]      = QK_DONE[k]   - ISSUE_P[k]
+  T_SMa[k]     = P_EMPTY[k]   - QK_DONE[k]
+  T_PV[k]      = SV_DONE[k+1] - ISSUE_O[k]     (softmax_{k+1} observes PV_k)
+  T_SMlate[k]  = S_O_FULL[k]  - SV_DONE[k]
+  II[k]        = ISSUE_P[k+1] - ISSUE_P[k]
+"""
+import os
+import sys
+import json
+import argparse
+import statistics
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+FLASHMLA = REPO / "3rdparty" / "FlashMLA"
+sys.path.insert(0, str(FLASHMLA))           # flash_mla package (built .so lives here)
+sys.path.insert(0, str(FLASHMLA / "tests"))  # lib / kernelkit / ref
+
+import torch  # noqa: E402
+import flash_mla  # noqa: E402
+import flash_mla.cuda as fmc  # noqa: E402
+import lib  # noqa: E402  (FlashMLA/tests/lib.py)
+
+# Slot indices (keep in sync with prof_host.h)
+ISSUE_P, ISSUE_O, QK_DONE, P_EMPTY, SV_DONE, S_O_FULL, DID_RESCALE = range(7)
+
+# --- B200 tensor-core theory, for MFU of the QK/PV occupancy windows ---
+# Kernel config: H_Q=128, B_TOPK=64, D_K=512, D_V=512; cluster = 2 CTA = 2 SM.
+#   QK (P=Q.K^T): MAC/cluster = H_Q*(B_TOPK*2)*D_K = 128*128*512   (P is 128 tmem cols)
+#   PV (O+=S.V):  MAC/cluster = H_Q*D_V*B_TOPK     = 128*512*64
+#   FLOP per SM per block = MAC/cluster*2(FLOP) / 2(SMs) = MAC/cluster.
+QK_FLOP_PER_SM = 128 * 128 * 512    # 8.39M   (QK is exactly 2x PV)
+PV_FLOP_PER_SM = 128 * 512 * 64     # 4.19M
+# B200 dense BF16 ~2.25 PFLOPS @ 148 SM, rated boost ~1.965 GHz. FLOP/cycle/SM is a
+# clock-independent hardware constant, so cycle-MFU does not depend on the runtime clock.
+B200_BF16_FLOP_PER_CYC_PER_SM = 2.25e15 / (148 * 1.965e9)   # ~7737
+QK_THEO_CYC = QK_FLOP_PER_SM / B200_BF16_FLOP_PER_CYC_PER_SM  # ~1084
+PV_THEO_CYC = PV_FLOP_PER_SM / B200_BF16_FLOP_PER_CYC_PER_SM  # ~542
+
+
+def sm_clock_hz():
+    """Best-effort SM clock for cycles->ns. Ratio-based judgment doesn't need it."""
+    try:
+        props = torch.cuda.get_device_properties(0)
+        khz = getattr(props, "clock_rate", None)  # kHz in some torch builds
+        if khz:
+            return khz * 1e3
+    except Exception:
+        pass
+    return 1.83e9  # B200 nominal boost ~1.83 GHz (informational only)
+
+
+def median(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.median(xs) if xs else None
+
+
+def _sub(a, b):
+    return (a - b) if (a is not None and b is not None) else None
+
+
+def analyze(buf, nblk, trim=2):
+    """buf: int64 tensor [PROF_MAX_ITERS, 7]. Returns per-block series + aggregates.
+
+    Trustworthy signals (same warp, same SM clock):
+      II[k]      = ISSUE_P[k+1] - ISSUE_P[k]              (W8 QK->QK cadence; the II)
+      qk_occ[k]  = ISSUE_O[k-1] - ISSUE_P[k]             (W8 QK-issue -> PV-issue: TC QK occupancy + any S_O_full wait)
+      pv_occ[k]  = ISSUE_P[k+1] - ISSUE_O[k-1]           (W8 PV-issue -> next QK-issue: TC PV occupancy + P_empty/KV wait)
+      T_SMa[k]   = P_EMPTY[k]  - QK_DONE[k]              (softmax retrieve-P, same warp)
+      T_SMlate[k]= S_O_FULL[k] - SV_DONE[k]              (softmax store-S + rescale, same warp)
+    Recurrence-gating margins (>=0; ~0 means W8 is gated by that softmax edge):
+      slack1[k]  = ISSUE_P[k+1] - P_EMPTY[k]             (env1 P-tmem: QK_{k+1} vs softmax_k freeing P)
+      slack3[k]  = ISSUE_O[k]   - S_O_FULL[k]            (env3 O-rescale: PV_k vs softmax_k S_O_full)
+    Cross-warp 'observed' QK/PV done times are kept for reference only (they include the
+    softmax warp's arrival latency, so they are NOT serial TC busy times).
+    """
+    b = buf.tolist()
+    n = int(nblk)
+
+    def col(slot, k):
+        if 0 <= k < n:
+            v = b[k][slot]
+            return v if v != 0 else None
+        return None
+
+    II, qk_occ, pv_occ, T_SMa, T_SMlate, slack1, slack3, rescale = ([] for _ in range(8))
+    obs_QK, obs_PV = [], []
+    for k in range(n):
+        II.append(_sub(col(ISSUE_P, k + 1), col(ISSUE_P, k)))
+        qk_occ.append(_sub(col(ISSUE_O, k - 1), col(ISSUE_P, k)))
+        pv_occ.append(_sub(col(ISSUE_P, k + 1), col(ISSUE_O, k - 1)))
+        T_SMa.append(_sub(col(P_EMPTY, k), col(QK_DONE, k)))
+        T_SMlate.append(_sub(col(S_O_FULL, k), col(SV_DONE, k)))
+        slack1.append(_sub(col(ISSUE_P, k + 1), col(P_EMPTY, k)))
+        slack3.append(_sub(col(ISSUE_O, k), col(S_O_FULL, k)))
+        obs_QK.append(_sub(col(QK_DONE, k), col(ISSUE_P, k)))
+        obs_PV.append(_sub(col(SV_DONE, k + 1), col(ISSUE_O, k)))
+        rescale.append(b[k][DID_RESCALE] if k < n else 0)
+
+    lo, hi = trim, max(trim + 1, n - trim)
+    sl = slice(lo, hi)
+    agg = {
+        "n_blk": n,
+        "II": median(II[sl]),
+        "qk_occ": median(qk_occ[sl]),
+        "pv_occ": median(pv_occ[sl]),
+        "T_SMa": median(T_SMa[sl]),
+        "T_SMlate": median(T_SMlate[sl]),
+        "slack1": median(slack1[sl]),
+        "slack3": median(slack3[sl]),
+        "obs_QK": median(obs_QK[sl]),
+        "obs_PV": median(obs_PV[sl]),
+        "rescale_frac": sum(rescale[lo:hi]) / max(1, hi - lo),
+    }
+    series = dict(II=II, qk_occ=qk_occ, pv_occ=pv_occ, T_SMa=T_SMa,
+                  T_SMlate=T_SMlate, slack1=slack1, slack3=slack3, rescale=rescale)
+    return agg, series
+
+
+def classify(agg, gate_thresh=0.08):
+    """Resource (TC, Fig A) vs RecMII (Fig B). Based on whether W8's next-MMA issue is
+    gated by a softmax recurrence edge (slack ~ 0) or has comfortable margin (TC/KV bound)."""
+    II, s1, s3 = agg["II"], agg["slack1"], agg["slack3"]
+    if None in (II, s1, s3) or II == 0:
+        return {"verdict": "no-data", "g1": None, "g3": None, "binding": None}
+    g1, g3 = s1 / II, s3 / II   # fractional margin on each recurrence edge
+    binding = "env1(P-tmem)" if g1 < g3 else "env3(O-rescale)"
+    if min(g1, g3) >= gate_thresh:
+        verdict = "RESOURCE (Fig A: TC/KV-bound)"
+        binding = "TC/KV (no softmax-edge gating)"
+    elif binding == "env1(P-tmem)":
+        verdict = "RecMII env1 (P-tmem single-buffer)"
+    else:
+        verdict = "RecMII env3 (O-rescale chain)"
+    return {"verdict": verdict, "g1": g1, "g3": g3, "binding": binding}
+
+
+def run_one(s_q, s_kv, topk, have_attn_sink=True, seed=0):
+    p = lib.TestParam(s_q=s_q, s_kv=s_kv, topk=topk, h_q=128, h_kv=1, d_qk=512,
+                      d_v=512, seed=seed, check_correctness=False, num_runs=0,
+                      have_attn_sink=have_attn_sink)
+    t = lib.generate_testcase(p)
+    torch.cuda.synchronize()
+    fmc.small_topk_prof_reset()
+    _ = lib.run_flash_mla_sparse_fwd(p, t, False)
+    torch.cuda.synchronize()
+    buf, nblk = fmc.small_topk_prof_get()
+    return buf, nblk
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--s_q", type=int, nargs="+", default=[1024, 2048, 4096])
+    ap.add_argument("--s_kv", type=int, nargs="+",
+                    default=[1024, 4096, 8192, 16384, 32768, 65536, 131072])
+    ap.add_argument("--topk", type=int, default=1024)
+    ap.add_argument("--out", type=str, default=str(REPO / "docs" / "perf_model" /
+                                                   "flashmla_small_topk_clock64_results.json"))
+    args = ap.parse_args()
+
+    torch.set_default_dtype(torch.bfloat16)
+    torch.set_default_device("cuda:0")
+    torch.cuda.set_device(0)
+
+    # sanity: confirm the build is instrumented
+    fmc.small_topk_prof_reset()
+    _b, _n = run_one(args.s_q[0], args.s_kv[0], args.topk)
+    if int(_b.abs().sum()) == 0:
+        print("\033[31mERROR: prof buffer is all-zero. Was flash_mla built with "
+              "FLASHMLA_PROF_SMALL_TOPK=1? Aborting.\033[0m")
+        sys.exit(2)
+
+    rows = []
+    print("# All values in clock64 SM cycles (no ns conversion). "
+          "qk_occ/pv_occ = TC occupancy split; slk1/slk3 = recurrence margin "
+          "(~0 => that edge gates).")
+    print(f"# MFU vs B200 BF16 peak ({B200_BF16_FLOP_PER_CYC_PER_SM:.0f} FLOP/cyc/SM): "
+          f"QK theo={QK_THEO_CYC:.0f} cyc, PV theo={PV_THEO_CYC:.0f} cyc.\n")
+    hdr = (f"{'s_q':>6} {'s_kv':>7} {'topk':>5} {'Nb':>3} | "
+           f"{'II':>6} {'qk_occ':>6} {'pv_occ':>6} {'T_SMa':>6} {'T_SMl':>6} "
+           f"{'slk1':>6} {'slk3':>6} | {'QKmfu':>6} {'PVmfu':>6} {'rsc%':>4} | verdict")
+    print(hdr)
+    print("-" * len(hdr))
+    for s_q in args.s_q:
+        for s_kv in args.s_kv:
+            buf, nblk = run_one(s_q, s_kv, args.topk)
+            agg, series = analyze(buf, nblk)
+            cls = classify(agg)
+
+            qk_mfu = QK_THEO_CYC / agg["qk_occ"] if agg["qk_occ"] else None
+            pv_mfu = PV_THEO_CYC / agg["pv_occ"] if agg["pv_occ"] else None
+            rec = {"s_q": s_q, "s_kv": s_kv, "topk": args.topk,
+                   "agg_cycles": agg, "class": cls,
+                   "qk_mfu": qk_mfu, "pv_mfu": pv_mfu}
+            rows.append(rec)
+
+            def f(x):
+                return f"{x:6.0f}" if x is not None else "   n/a"
+
+            def m(x):
+                return f"{x*100:5.1f}%" if x is not None else "   n/a"
+            print(f"{s_q:6d} {s_kv:7d} {args.topk:5d} {agg['n_blk']:3d} | "
+                  f"{f(agg['II'])} {f(agg['qk_occ'])} {f(agg['pv_occ'])} "
+                  f"{f(agg['T_SMa'])} {f(agg['T_SMlate'])} {f(agg['slack1'])} "
+                  f"{f(agg['slack3'])} | {m(qk_mfu)} {m(pv_mfu)} "
+                  f"{agg['rescale_frac']*100:4.0f} | {cls['verdict']}")
+
+    Path(args.out).write_text(json.dumps(
+        {"unit": "clock64_cycles",
+         "b200_bf16_flop_per_cyc_per_sm": B200_BF16_FLOP_PER_CYC_PER_SM,
+         "qk_theo_cyc": QK_THEO_CYC, "pv_theo_cyc": PV_THEO_CYC,
+         "topk": args.topk, "rows": rows}, indent=2))
+    print(f"\nwrote {args.out}")
+
+
+if __name__ == "__main__":
+    main()

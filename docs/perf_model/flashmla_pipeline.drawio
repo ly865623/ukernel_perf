@@ -1,0 +1,218 @@
+<mxfile host="app.diagrams.net" type="device">
+  <diagram name="Fig A - Resource bound (TC full)" id="figA">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="600" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Title -->
+        <mxCell id="titleA" value="图 A：资源界主导 — Tensor Core 跑满，II = T_QK + T_PV" style="text;html=1;fontSize=16;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="20" y="10" width="800" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- II bracket -->
+        <mxCell id="iiA" value="◄──────── II (1 block) ────────►" style="text;html=1;fontSize=12;fontStyle=2;align=center;fontColor=#b85450;" vertex="1" parent="1">
+          <mxGeometry x="320" y="42" width="200" height="20" as="geometry" />
+        </mxCell>
+
+        <!-- Lane backgrounds -->
+        <mxCell id="laneA1" value="" style="rounded=0;fillColor=#f5f5f5;strokeColor=#cccccc;" vertex="1" parent="1">
+          <mxGeometry x="20" y="70" width="980" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="laneA2" value="" style="rounded=0;fillColor=#f5f5f5;strokeColor=#cccccc;" vertex="1" parent="1">
+          <mxGeometry x="20" y="145" width="980" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="laneA3" value="" style="rounded=0;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="20" y="205" width="980" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="laneA4" value="" style="rounded=0;fillColor=#f5f5f5;strokeColor=#cccccc;" vertex="1" parent="1">
+          <mxGeometry x="20" y="290" width="980" height="80" as="geometry" />
+        </mxCell>
+
+        <!-- Lane labels -->
+        <mxCell id="lblA1" value="WG1 / TMA&#10;(KV gather)" style="text;html=1;fontSize=11;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="25" y="70" width="95" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="lblA2" value="W9&#10;(mask)" style="text;html=1;fontSize=11;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="25" y="145" width="95" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="lblA3" value="W8 / TC&#10;(QK, PV)" style="text;html=1;fontSize=11;fontStyle=1;align=left;verticalAlign=middle;fontColor=#7f6000;" vertex="1" parent="1">
+          <mxGeometry x="25" y="205" width="95" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="lblA4" value="WG3&#10;(softmax)" style="text;html=1;fontSize=11;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="25" y="290" width="95" height="80" as="geometry" />
+        </mxCell>
+
+        <!-- TMA gather boxes -->
+        <mxCell id="gA1" value="G_k+1" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="140" y="85" width="160" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="gA2" value="G_k+2" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="320" y="85" width="160" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="gA3" value="G_k+3" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="500" y="85" width="160" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="gA4" value="G_k+4" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=11;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="680" y="85" width="160" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="gAnote" value="4-deep, 跑在前面" style="text;html=1;fontSize=10;fontStyle=2;fontColor=#d79b00;align=left;" vertex="1" parent="1">
+          <mxGeometry x="855" y="95" width="120" height="20" as="geometry" />
+        </mxCell>
+
+        <!-- mask boxes -->
+        <mxCell id="mkA1" value="MK" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="140" y="158" width="45" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="mkA2" value="MK" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="230" y="158" width="45" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="mkA3" value="MK" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="320" y="158" width="45" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="mkA4" value="MK" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="410" y="158" width="45" height="28" as="geometry" />
+        </mxCell>
+
+        <!-- TC boxes -->
+        <mxCell id="qkA_k" value="QK_k" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="140" y="222" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="pvA_km1" value="PV_k-1" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="230" y="222" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="qkA_k1" value="QK_k+1" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="320" y="222" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="pvA_k" value="PV_k" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="410" y="222" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="qkA_k2" value="QK_k+2" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="500" y="222" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="pvA_k1" value="PV_k+1" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="590" y="222" width="90" height="46" as="geometry" />
+        </mxCell>
+
+        <!-- softmax boxes -->
+        <mxCell id="smaA_k" value="SMa_k&#10;(取P)" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="230" y="308" width="80" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="smlA_k" value="SMlate_k&#10;(写S+rescale)" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="320" y="308" width="80" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="smaA_k1" value="SMa_k+1" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="410" y="308" width="80" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="smlA_k1" value="SMlate_k+1" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="500" y="308" width="80" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- dependency edges -->
+        <mxCell id="eA_qkdone" value="QKdone" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=9;" edge="1" parent="1" source="qkA_k" target="smaA_k">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eA_pempty" value="P_empty" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b85450;fontSize=9;fontStyle=1;" edge="1" parent="1" source="smaA_k" target="qkA_k1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eA_svdone" value="SV_done" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#82b366;fontSize=9;" edge="1" parent="1" source="pvA_km1" target="smlA_k">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eA_sofull" value="S_O_full" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b85450;fontSize=9;fontStyle=1;" edge="1" parent="1" source="smlA_k" target="pvA_k">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eA_kvfull" value="KV_full" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d79b00;fontSize=9;dashed=1;" edge="1" parent="1" source="gA1" target="qkA_k1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- read note -->
+        <mxCell id="noteA" value="读法：TC 上 QK / PV 交替无气泡 → II = T_QK + T_PV。softmax 必须塞进两个窗口：SMa_k 在 QK_k+1 发射前结束(P_empty)，SMlate_k 在 PV_k 发射前结束(S_O_full)。" style="text;html=1;fontSize=11;align=left;verticalAlign=top;spacingLeft=4;" vertex="1" parent="1">
+          <mxGeometry x="20" y="400" width="980" height="40" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <diagram name="Fig B - Recurrence bound (softmax slow)" id="figB">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="600" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="titleB" value="图 B：依赖环主导 — softmax 变慢，TC 出现气泡，II = T_QK + T_SMa (环1)" style="text;html=1;fontSize=16;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="20" y="10" width="900" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- Lane backgrounds -->
+        <mxCell id="laneB3" value="" style="rounded=0;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="20" y="80" width="980" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="laneB4" value="" style="rounded=0;fillColor=#f5f5f5;strokeColor=#cccccc;" vertex="1" parent="1">
+          <mxGeometry x="20" y="165" width="980" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="lblB3" value="W8 / TC&#10;(QK, PV)" style="text;html=1;fontSize=11;fontStyle=1;align=left;verticalAlign=middle;fontColor=#7f6000;" vertex="1" parent="1">
+          <mxGeometry x="25" y="80" width="95" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="lblB4" value="WG3&#10;(softmax)" style="text;html=1;fontSize=11;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="25" y="165" width="95" height="80" as="geometry" />
+        </mxCell>
+
+        <!-- TC boxes with bubbles -->
+        <mxCell id="qkB_k" value="QK_k" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="140" y="97" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="pvB_km1" value="PV_k-1" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="230" y="97" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="bubB1" value="TC idle&#10;(气泡)" style="rounded=0;fillColor=none;strokeColor=#b85450;dashed=1;fontSize=10;fontColor=#b85450;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="320" y="97" width="70" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="qkB_k1" value="QK_k+1" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="390" y="97" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="pvB_k" value="PV_k" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="480" y="97" width="90" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="bubB2" value="TC idle&#10;(气泡)" style="rounded=0;fillColor=none;strokeColor=#b85450;dashed=1;fontSize=10;fontColor=#b85450;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="570" y="97" width="70" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="qkB_k2" value="QK_k+2" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="640" y="97" width="90" height="46" as="geometry" />
+        </mxCell>
+
+        <!-- softmax boxes (SMa elongated) -->
+        <mxCell id="smaB_k" value="SMa_k  (取P 变长 — 卡住 P-tmem 单缓冲)" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="230" y="183" width="150" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="smlB_k" value="SMlate_k" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="390" y="183" width="80" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="smaB_k1" value="SMa_k+1 (长)" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="480" y="183" width="150" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- edges -->
+        <mxCell id="eB_qkdone" value="QKdone" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=9;" edge="1" parent="1" source="qkB_k" target="smaB_k">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eB_pempty" value="P_empty (binding!)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b85450;strokeWidth=2.5;fontSize=10;fontStyle=1;fontColor=#b85450;" edge="1" parent="1" source="smaB_k" target="qkB_k1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eB_sofull" value="S_O_full" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b85450;fontSize=9;" edge="1" parent="1" source="smlB_k" target="pvB_k">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- note -->
+        <mxCell id="noteB" value="读法：QK_k+1 必须等 SMa_k 取走 P（P-tmem 单缓冲，距离=1）→ TC 在气泡处空转。此时 II = T_QK + T_SMa &gt; T_QK + T_PV，TC 没占满也卡住——这就是 naive max 看不出来的。同理 SMlate 拖长 → 环3 T_PV + T_SMlate 成为瓶颈，气泡出现在 PV 之前。" style="text;html=1;fontSize=11;align=left;verticalAlign=top;spacingLeft=4;" vertex="1" parent="1">
+          <mxGeometry x="20" y="270" width="980" height="60" as="geometry" />
+        </mxCell>
+
+        <!-- formula -->
+        <mxCell id="formulaB" value="II = max( T_QK+T_PV ,  T_QK+T_SMa ,  T_PV+T_SMlate ,  (T_G+T_QK+T_PV)/4 )&#10;T_tile ≈ T_fill + (N_blk−1)·II + T_drain" style="rounded=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=8;" vertex="1" parent="1">
+          <mxGeometry x="20" y="345" width="640" height="60" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
