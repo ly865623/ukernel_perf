@@ -48,20 +48,24 @@ import flash_mla.cuda as fmc  # noqa: E402
 import lib  # noqa: E402  (FlashMLA/tests/lib.py)
 
 # Slot indices (keep in sync with prof_host.h)
-ISSUE_P, ISSUE_O, QK_DONE, P_EMPTY, SV_DONE, S_O_FULL, DID_RESCALE = range(7)
+ISSUE_P, ISSUE_O, QK_DONE, P_EMPTY, SV_DONE, S_O_FULL, DID_RESCALE, KV_WAIT = range(8)
 
-# --- B200 tensor-core theory, for MFU of the QK/PV occupancy windows ---
+# --- B200 tensor-core theory, for sustained TC MFU ---
 # Kernel config: H_Q=128, B_TOPK=64, D_K=512, D_V=512; cluster = 2 CTA = 2 SM.
-#   QK (P=Q.K^T): MAC/cluster = H_Q*(B_TOPK*2)*D_K = 128*128*512   (P is 128 tmem cols)
-#   PV (O+=S.V):  MAC/cluster = H_Q*D_V*B_TOPK     = 128*512*64
-#   FLOP per SM per block = MAC/cluster*2(FLOP) / 2(SMs) = MAC/cluster.
-QK_FLOP_PER_SM = 128 * 128 * 512    # 8.39M   (QK is exactly 2x PV)
-PV_FLOP_PER_SM = 128 * 512 * 64     # 4.19M
+#   QK (P=Q.K^T): MAC/cluster = H_Q*B_TOPK*D_K = 128*64*512 = 4.19M  (64 real tokens;
+#       the QK MMA's N=B_TOPK*2=128 tmem cols are a dual-gemm split-K layout reduced to 64)
+#   PV (O+=S.V):  MAC/cluster = H_Q*D_V*B_TOPK = 128*512*64 = 4.19M
+#   QK and PV have EQUAL FLOP (standard attention, d_k==d_v). Confirmed by obs_QK~=obs_PV.
+#   FLOP per SM per block = MAC/cluster (the *2 FLOP and /2 SMs cancel).
+QK_FLOP_PER_SM = 128 * 64 * 512     # 4.19M
+PV_FLOP_PER_SM = 128 * 512 * 64     # 4.19M  (== QK)
 # B200 dense BF16 ~2.25 PFLOPS @ 148 SM, rated boost ~1.965 GHz. FLOP/cycle/SM is a
 # clock-independent hardware constant, so cycle-MFU does not depend on the runtime clock.
 B200_BF16_FLOP_PER_CYC_PER_SM = 2.25e15 / (148 * 1.965e9)   # ~7737
-QK_THEO_CYC = QK_FLOP_PER_SM / B200_BF16_FLOP_PER_CYC_PER_SM  # ~1084
+QK_THEO_CYC = QK_FLOP_PER_SM / B200_BF16_FLOP_PER_CYC_PER_SM  # ~542
 PV_THEO_CYC = PV_FLOP_PER_SM / B200_BF16_FLOP_PER_CYC_PER_SM  # ~542
+# Sustained TC MFU uses total MMA per block / II (qk_occ/pv_occ split is barrier-polluted).
+TC_THEO_CYC = QK_THEO_CYC + PV_THEO_CYC                       # ~1084 (QK+PV per block)
 
 
 def sm_clock_hz():
@@ -110,7 +114,7 @@ def analyze(buf, nblk, trim=2):
         return None
 
     II, qk_occ, pv_occ, T_SMa, T_SMlate, slack1, slack3, rescale = ([] for _ in range(8))
-    obs_QK, obs_PV = [], []
+    obs_QK, obs_PV, T_KV = [], [], []
     for k in range(n):
         II.append(_sub(col(ISSUE_P, k + 1), col(ISSUE_P, k)))
         qk_occ.append(_sub(col(ISSUE_O, k - 1), col(ISSUE_P, k)))
@@ -121,10 +125,20 @@ def analyze(buf, nblk, trim=2):
         slack3.append(_sub(col(ISSUE_O, k), col(S_O_FULL, k)))
         obs_QK.append(_sub(col(QK_DONE, k), col(ISSUE_P, k)))
         obs_PV.append(_sub(col(SV_DONE, k + 1), col(ISSUE_O, k)))
+        # T_KVwait[k] = ISSUE_P[k] - KV_WAIT[k]: W8's stall in bar_KV_full.wait = gather stall (env2).
+        T_KV.append(_sub(col(ISSUE_P, k), col(KV_WAIT, k)))
         rescale.append(b[k][DID_RESCALE] if k < n else 0)
 
     lo, hi = trim, max(trim + 1, n - trim)
     sl = slice(lo, hi)
+    # Split T_SMlate by the data-dependent rescale bit so the model gets the two
+    # platform-dependent cost factors directly:
+    #   T_SMlate_norsc  = base               (no rescale_O)
+    #   T_SMlate_rsc    = base + dT_rescale  (rescale_O ran)
+    # The per-block rescale[] bitmap itself is data-determined and platform-invariant
+    # (see docs/perf_model/flashmla_small_topk_thor_vs_b200.md): collect once, reuse.
+    sm_norsc = [T_SMlate[k] for k in range(lo, hi) if not rescale[k] and T_SMlate[k] is not None]
+    sm_rsc = [T_SMlate[k] for k in range(lo, hi) if rescale[k] and T_SMlate[k] is not None]
     agg = {
         "n_blk": n,
         "II": median(II[sl]),
@@ -132,14 +146,20 @@ def analyze(buf, nblk, trim=2):
         "pv_occ": median(pv_occ[sl]),
         "T_SMa": median(T_SMa[sl]),
         "T_SMlate": median(T_SMlate[sl]),
+        "T_SMlate_norsc": median(sm_norsc),
+        "T_SMlate_rsc": median(sm_rsc),
+        "T_KVwait": median(T_KV[sl]),
         "slack1": median(slack1[sl]),
         "slack3": median(slack3[sl]),
         "obs_QK": median(obs_QK[sl]),
         "obs_PV": median(obs_PV[sl]),
         "rescale_frac": sum(rescale[lo:hi]) / max(1, hi - lo),
+        # Portable artifact: per-inner-block rescale bitmap (data-dependent, platform-invariant).
+        "did_rescale": [int(x) for x in rescale[:n]],
     }
     series = dict(II=II, qk_occ=qk_occ, pv_occ=pv_occ, T_SMa=T_SMa,
-                  T_SMlate=T_SMlate, slack1=slack1, slack3=slack3, rescale=rescale)
+                  T_SMlate=T_SMlate, T_KVwait=T_KV, slack1=slack1, slack3=slack3,
+                  rescale=rescale)
     return agg, series
 
 
@@ -197,14 +217,14 @@ def main():
         sys.exit(2)
 
     rows = []
-    print("# All values in clock64 SM cycles (no ns conversion). "
-          "qk_occ/pv_occ = TC occupancy split; slk1/slk3 = recurrence margin "
-          "(~0 => that edge gates).")
-    print(f"# MFU vs B200 BF16 peak ({B200_BF16_FLOP_PER_CYC_PER_SM:.0f} FLOP/cyc/SM): "
-          f"QK theo={QK_THEO_CYC:.0f} cyc, PV theo={PV_THEO_CYC:.0f} cyc.\n")
+    print("# All values in clock64 SM cycles (no ns conversion). qk_occ/pv_occ = W8 ISSUE "
+          "windows (NOT MMA time -- qk_occ absorbs the bar_S_O_full wait); QK & PV have "
+          "EQUAL FLOP (obs_QK~=obs_PV). slk1/slk3 = recurrence margin (~0 => that edge gates).")
+    print(f"# Sustained TC MFU = (QK+PV theo {TC_THEO_CYC:.0f} cyc) / II vs B200 peak "
+          f"({B200_BF16_FLOP_PER_CYC_PER_SM:.0f} FLOP/cyc/SM).\n")
     hdr = (f"{'s_q':>6} {'s_kv':>7} {'topk':>5} {'Nb':>3} | "
-           f"{'II':>6} {'qk_occ':>6} {'pv_occ':>6} {'T_SMa':>6} {'T_SMl':>6} "
-           f"{'slk1':>6} {'slk3':>6} | {'QKmfu':>6} {'PVmfu':>6} {'rsc%':>4} | verdict")
+           f"{'II':>6} {'qk_occ':>6} {'pv_occ':>6} {'T_KV':>6} {'T_SMa':>6} {'T_SMl':>6} "
+           f"{'slk1':>6} {'slk3':>6} | {'TCmfu':>6} {'rsc%':>4} | verdict")
     print(hdr)
     print("-" * len(hdr))
     for s_q in args.s_q:
@@ -213,11 +233,11 @@ def main():
             agg, series = analyze(buf, nblk)
             cls = classify(agg)
 
-            qk_mfu = QK_THEO_CYC / agg["qk_occ"] if agg["qk_occ"] else None
-            pv_mfu = PV_THEO_CYC / agg["pv_occ"] if agg["pv_occ"] else None
+            # Sustained TC utilization: total per-block MMA work / II. The per-op
+            # qk_occ/pv_occ split is barrier-polluted, so don't derive per-op MFU from it.
+            tc_mfu = TC_THEO_CYC / agg["II"] if agg["II"] else None
             rec = {"s_q": s_q, "s_kv": s_kv, "topk": args.topk,
-                   "agg_cycles": agg, "class": cls,
-                   "qk_mfu": qk_mfu, "pv_mfu": pv_mfu}
+                   "agg_cycles": agg, "class": cls, "tc_mfu": tc_mfu}
             rows.append(rec)
 
             def f(x):
@@ -227,14 +247,14 @@ def main():
                 return f"{x*100:5.1f}%" if x is not None else "   n/a"
             print(f"{s_q:6d} {s_kv:7d} {args.topk:5d} {agg['n_blk']:3d} | "
                   f"{f(agg['II'])} {f(agg['qk_occ'])} {f(agg['pv_occ'])} "
-                  f"{f(agg['T_SMa'])} {f(agg['T_SMlate'])} {f(agg['slack1'])} "
-                  f"{f(agg['slack3'])} | {m(qk_mfu)} {m(pv_mfu)} "
+                  f"{f(agg['T_KVwait'])} {f(agg['T_SMa'])} {f(agg['T_SMlate'])} "
+                  f"{f(agg['slack1'])} {f(agg['slack3'])} | {m(tc_mfu)} "
                   f"{agg['rescale_frac']*100:4.0f} | {cls['verdict']}")
 
     Path(args.out).write_text(json.dumps(
         {"unit": "clock64_cycles",
          "b200_bf16_flop_per_cyc_per_sm": B200_BF16_FLOP_PER_CYC_PER_SM,
-         "qk_theo_cyc": QK_THEO_CYC, "pv_theo_cyc": PV_THEO_CYC,
+         "qk_theo_cyc": QK_THEO_CYC, "pv_theo_cyc": PV_THEO_CYC, "tc_theo_cyc": TC_THEO_CYC,
          "topk": args.topk, "rows": rows}, indent=2))
     print(f"\nwrote {args.out}")
 
