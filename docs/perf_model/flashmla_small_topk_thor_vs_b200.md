@@ -98,7 +98,12 @@
    `rescale_O` 探针（§4）也几乎一致。**持续 TC 吞吐**（每 block 总 MMA `QK+PV=8.39M` ÷ II，QK 与 PV FLOP 相等、各 4.19M）：
    B200 `8.39M/1810≈4.6k`、Thor `8.39M/1755≈4.8k` FLOP/cyc/SM，两平台相当且都约为各自峰值的 ~60%
    → **Thor 的 5th-gen tcgen05 tensor core 每 SM 每 cycle 吞吐 ≈ B200 每 SM**（两边都有 ~40% 发射/barrier 气泡，非带宽气泡）。
-   （注：不要用 `QK_FLOP/qk_occ` 算 MFU——`qk_occ` 是被 `bar_S_O_full` 等待撑大的发射窗口，不是 QK MMA 时间；`obs_QK≈obs_PV` 证明 QK/PV MMA 等时。）
+   （注：不要用 `QK_FLOP/qk_occ` 算 MFU——`qk_occ` 是被 `bar_S_O_full` 等待撑大的发射窗口，不是 QK MMA 时间。）
+
+   **直测 QK/PV 纯 MMA 时间相等（§3.6）。** 跨 warp 的 `obs_QK/obs_PV` 在 Thor 上是 794/1442（ratio 0.55），
+   但那含 softmax warp 的相位 skew、不可信。用同-warp 探针（`FLASHMLA_PROF_MMA_LAT`，W8 等自己发的 MMA retire）
+   直测的纯 issue→retire 延迟：**Thor 上 `T_QK_pure ≈ T_PV_pure ≈ 825 cyc，ratio 1.00`**（跨全部 workload）→
+   QK 与 PV 的 MMA 执行时间严格相等，实锤 FLOP 相等。
 
 **2. KV-gather 是唯一分歧 stage（已直测，§3.5）。** `T_KV` 戳直接读出 W8 在 `bar_KV_full.wait` 的纯时间：
    大 s_kv 时 `T_KV` 占 II 的 **77–95%**（如 s_kv=65536：T_KV=7610, II=8922 → 85%）。
@@ -145,6 +150,31 @@ P_empty 等待隔离开，同 W8 时钟域）。Thor sweep（topk=1024）：
 > 注：该戳在 W8 热路径每个被采样 block 多一个 `clock64()`+条件 store，会**轻微扰动** `qk_occ/pv_occ` 的细分
 > （小 s_kv 下 qk_occ 读数偏小）。因此 **§2/§3 的计算-stage 等价性以原 6-戳干净版为准**，本表的 `T_KV` 仅用于直测 env2；
 > 两版的 **II 一致**（小 s_kv ~1750、大 s_kv 同样暴涨），结论不受影响。插桩开关关闭时热路径仍字节不变；正确性 PASS。
+
+### 3.6 直测 QK / PV 纯 MMA 时间（同-warp 探针，破除 obs 的相位假象）
+
+`obs_QK = QK_DONE−ISSUE_P`、`obs_PV = SV_DONE−ISSUE_O` 是**跨 warp**量（W8 发射、WG3 softmax 观测「完成」），
+含 softmax warp 到 barrier 的相位 skew，**不是 MMA 时间**。Thor 实测 `obs_QK≈794, obs_PV≈1442`（ratio 0.55），
+看起来 PV 慢一倍——纯属相位假象。
+
+加一个**同-warp** 探针（flag `FLASHMLA_PROF_MMA_LAT`，[`tools/prof_mma_latency.py`](../../tools/prof_mma_latency.py)）：
+W8 发射 MMA 后，用一个 W8 私有的 `tcgen05.commit` 屏障等**自己发的那条 MMA** retire，记录
+`clock64(retire) − clock64(issue)`。这会串行化采样 cluster 的 TC（所以该 build 的 II/qk_occ/T_KV 无意义），
+但隔离出纯 MMA 延迟：
+
+```
+  s_q    s_kv | T_QK_pure  T_PV_pure | QK/PV
+ 1024    1024 |      832       826   | 1.01
+ 2048    1024 |      822       832   | 0.99
+ 2048    8192 |      823       822   | 1.00
+ 2048   32768 |      818       818   | 1.00   ← 大 s_kv 也一样（gather stall 与 MMA 无关）
+ 4096    4096 |      826       830   | 1.00
+```
+
+**Thor 上 `T_QK_pure ≈ T_PV_pure ≈ 825 cyc，ratio 1.00`**（跨全部 workload）。
+直接证明 QK 与 PV 的 MMA 执行时间严格相等 → FLOP 相等（QK 的 `[64,128,256]` dual-gemm 与 PV 的 `[64,512,64]`，
+`N×K` 都 = 32768）。这把 §3.1 的「`obs_QK≈obs_PV` 软证据」升级为同-warp 直测的硬证据，也彻底解释了
+`obs`/`qk_occ` 的 QK:PV≈2 都是发射/相位假象、与算力无关。
 
 ---
 
@@ -198,6 +228,13 @@ cd ../.. && .venv/bin/python tools/prof_small_topk.py \
   --out docs/perf_model/flashmla_small_topk_clock64_results_thor.json
 .venv/bin/python tools/prof_rescale_probe.py                   # rescale 翻转（§4）
 .venv/bin/python tools/compare_thor_b200.py                    # 逐 stage 对比（§2/§3）
+
+# 纯 QK/PV MMA 延迟（§3.6）：需额外开 FLASHMLA_PROF_MMA_LAT 重编（会串行化 TC，仅测纯延迟）
+cd 3rdparty/FlashMLA && touch csrc/api/api.cpp && CPATH="$H/python3.12:$H" CUDA_HOME=/usr/local/cuda-13.2 \
+  FLASHMLA_PROF_SMALL_TOPK=1 FLASHMLA_PROF_MMA_LAT=1 FLASHMLA_SM100_CODE=110a FLASH_MLA_DISABLE_SM90=1 \
+  ../../.venv/bin/python setup.py build_ext --inplace
+cd ../.. && .venv/bin/python tools/prof_mma_latency.py
+# 测完去掉 FLASHMLA_PROF_MMA_LAT 重编回正常版（touch api.cpp 后重跑上面第一个 build）
 ```
 clock64 频率标定：`tools/`（spin-loop，cudaEvent 计时）实测 ~1.26 GHz。
 

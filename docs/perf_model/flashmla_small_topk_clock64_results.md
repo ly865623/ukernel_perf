@@ -189,9 +189,10 @@ QK 与 PV 的 FLOP **相等**（标准 attention，`d_k = d_v` ⇒ 必相等）�
 > （注释 "dual gemm... two P pieces... reduced into one"）相加还原成 64 token。
 > 故 QK MAC = `128(N)×256(K/片) = 64(token)×512(K) = 4.19M`，不要同时用 N=128 与 K=512。
 
-直接实证：kernel 戳点 `obs_QK = QK_DONE−ISSUE_P` 与 `obs_PV = SV_DONE−ISSUE_O`（QK/PV 实际 MMA 完成延迟）
-实测 **obs_QK≈1224 ≈ obs_PV≈1340（比值 0.91）** → 两个 MMA 耗时相等。`qk_occ:pv_occ≈2.2`（§3.2）是 **W8 发射窗口**
+直接实证：kernel 戳点 `obs_QK = QK_DONE−ISSUE_P` 与 `obs_PV = SV_DONE−ISSUE_O`（跨 warp）实测
+**obs_QK≈1224 ≈ obs_PV≈1340（比值 0.91）** → 两个 MMA 耗时相等。`qk_occ:pv_occ≈2.2`（§3.2）是 **W8 发射窗口**
 不对称（发 PV 前等 `bar_S_O_full` 落进 qk_occ），不是 MMA 时间、与 FLOP 无关。
+（更硬的同-warp 直测见 Thor 文档 §3.6：W8 等自己发的 MMA retire，`T_QK_pure ≈ T_PV_pure ≈ 825 cyc, ratio 1.00`。）
 
 **持续 TC MFU**（用每 block 总 MMA ÷ II；不用会被 barrier 污染的 qk_occ/pv_occ 拆分）：
 ```
