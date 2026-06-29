@@ -11,7 +11,13 @@ __pycache__/
 *.o
 *.so
 *.cubin
+*.out
+*.ptx
 build/
+
+# Large profiler reports (regenerable; keep out of git)
+*.ncu-rep
+*.nsys-rep
 
 # Editor / OS
 .DS_Store

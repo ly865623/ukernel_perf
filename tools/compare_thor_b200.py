@@ -4,8 +4,8 @@ Compare the clock64 per-stage timeline of FlashMLA's fwd_for_small_topk prefill
 kernel between B200 (sm_100f) and Jetson Thor (sm_110a), to localize WHERE the
 two platforms diverge stage-by-stage.
 
-Both JSONs are produced by tools/prof_small_topk.py (same instrumentation, same
-6 clock64 stamps). All quantities are clock64 SM cycles -- clock-independent, so
+Both JSONs are produced by tools/prof_small_topk.py (same instrumentation, 7
+clock64 stamps incl. KV_WAIT -> T_KV). All quantities are clock64 SM cycles -- clock-independent, so
 a cycle-for-cycle comparison isolates per-SM compute throughput from clock/SM-count
 effects (which are reported separately as platform constants).
 
@@ -18,7 +18,10 @@ Key derived quantities per workload (s_q, s_kv) at topk=1024:
   slack1/3  recurrence margins; if BOTH ~ II, softmax never gates -> the QK-issue
             stall is bar_KV_full (KV-gather / env2), proven by elimination.
 
-Achieved tensor throughput (clock-independent): FLOP/cyc/SM = QK_FLOP_PER_SM / qk_occ.
+  T_KV      W8 stall in bar_KV_full.wait = direct KV-gather (env2) stall, per platform.
+
+Sustained TC throughput (clock-independent) = (QK+PV total MMA) / II -- NOT /qk_occ
+(that window is barrier-polluted; QK & PV have EQUAL FLOP so there is no per-op MFU split).
 """
 import json
 import argparse
@@ -65,7 +68,7 @@ def main():
     print(f"# Clocks (GHz) for wall-clock cols: B200={CLK['b200']}, Thor={CLK['thor']}.\n")
 
     hdr = (f"{'s_q':>5} {'s_kv':>7} | {'II_b200':>8} {'II_thor':>8} {'IIx':>5} | "
-           f"{'qkocc_b':>7} {'qkocc_t':>7} | {'T_KV_t':>7} {'KV/II':>6} {'bind_thor':>10} | "
+           f"{'T_KV_b':>6} {'T_KV_t':>7} {'KVb/II':>6} {'KVt/II':>6} {'bind_thor':>11} | "
            f"{'TCfl_b':>7} {'TCfl_t':>7}")
     print(hdr)
     print("-" * len(hdr))
@@ -74,9 +77,11 @@ def main():
         bb, tt = b[k], t[k]
         II = tt["II"]
         IIx = II / bb["II"] if bb["II"] else None
-        tkv = tt.get("T_KVwait")          # direct gather stall on W8 (env2); None for older B200 json
+        tkv = tt.get("T_KVwait")          # direct gather stall on W8 (env2)
+        tkv_b = bb.get("T_KVwait")        # B200 direct gather stall (now measured; flat ~108)
         kvfrac = tkv / II if (tkv is not None and II) else None
-        # bind by directly-measured gather fraction of II.
+        kvfrac_b = tkv_b / bb["II"] if (tkv_b is not None and bb["II"]) else None
+        # bind (Thor) by directly-measured gather fraction of II.
         if kvfrac is None:
             bind = "n/a"
         elif kvfrac >= 0.45:
@@ -90,9 +95,10 @@ def main():
         tcflop_b = TC_FLOP_PER_SM / bb["II"] if bb["II"] else None
         tcflop_t = TC_FLOP_PER_SM / II if II else None
         kvpct = f"{kvfrac*100:5.0f}%" if kvfrac is not None else "   n/a"
+        kvpct_b = f"{kvfrac_b*100:5.0f}%" if kvfrac_b is not None else "   n/a"
         print(f"{k[0]:>5} {k[1]:>7} | {fmt(bb['II'],8)} {fmt(tt['II'],8)} "
-              f"{fmt(IIx,5,2)} | {fmt(bb['qk_occ'])} {fmt(tt['qk_occ'])} | "
-              f"{fmt(tkv,7)} {kvpct} {bind:>10} | {fmt(tcflop_b,8)} {fmt(tcflop_t,8)}")
+              f"{fmt(IIx,5,2)} | {fmt(tkv_b,6)} {fmt(tkv,7)} {kvpct_b} {kvpct} {bind:>11} | "
+              f"{fmt(tcflop_b,8)} {fmt(tcflop_t,8)}")
 
     # --- compute-stage parity summary at the smallest s_kv (KV cached) ---
     small = min(kk for kk in keys)  # smallest (s_q,s_kv)

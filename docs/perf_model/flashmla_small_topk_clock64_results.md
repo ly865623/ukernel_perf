@@ -14,22 +14,26 @@
 在 **topk=1024、prefill** 下，这个 kernel 的 regime **取决于 online-softmax 的 rescale_O 是否触发**：
 
 - **不触发 rescale（常规数据）**：所测全部 21 个 workload（s_q∈{1024,2048,4096} × s_kv∈{1024…131072}）
-  **一律是 tensor-core 资源界（Fig A）**——TC 是最紧资源（利用率 ~60%，余 ~40% 是发射/barrier 气泡，§7）、softmax 跟得上，环1（P-tmem）/环3（O-rescale）都有正裕量。
+  **tensor-core 管线是最紧资源（占用 ~60%，Fig A）**；但用 clock64 深戳 + NCU 直测进一步钉死那 40% 气泡（**§8，B200**）：
+  **不是 FLOP 界、也不是 HBM 带宽界，而是延迟界**——tensor 管线 active 时近峰值、却被 long-latency tmem/smem 数据 + smem bank 冲突（≈3×）+ 跨 warp barrier 饿出 40% 空转；`B_TOPK=64` 小 tile 藏不住这些往返延迟。
 - **高频触发 rescale（§5.5 构造验证）**：kernel **翻到 Fig B**，由 **env3（O-rescale）依赖环** binding，
-  `II` 比无-rescale TC 底高 **~27%**，气泡来自 W8 等 `bar_S_O_full`。
+  `II` 比无-rescale TC 底高 **~25%**，气泡来自 W8 等 `bar_S_O_full`。
 
 这与原文档 §7.1 用 sibling `fwd` 数据做的代理判定（`measured_II/ResMII≈2.0`，倾向 Fig B）**部分相反**：
-small_topk 在常规数据下是 Fig A，只有 rescale 高频触发才进入 env3 主导的 Fig B（且仅 +27%，非翻倍）。
+small_topk 在常规数据下是 Fig A，只有 rescale 高频触发才进入 env3 主导的 Fig B（且仅 +25%，非翻倍）。
 
 ---
 
 ## 1. 测量方法（实测值，非估计）
 
 - **硬件**：单卡 NVIDIA B200（sm_100f），CUDA 13.3 / torch 2.12.1+cu130，本仓库 `.venv`。
-- **插桩**：6 个 clock64 戳点，全部落在 cluster0 的 cta0（`blockIdx.x==0`）**同一个 SM**上，第一个 tile、前 64 个内层 block；
+- **插桩**：7 个 clock64 戳点，全部落在 cluster0 的 cta0（`blockIdx.x==0`）**同一个 SM**上，第一个 tile、前 64 个内层 block；
   宏 `FLASHMLA_PROF_SMALL_TOPK` 控制，关闭时 kernel 热路径字节不变。
-  - W8（MMA 引擎）：`ISSUE_P`、`ISSUE_O`——在 `utcmma` **发射前**（已过 barrier wait），即纯发射时刻。
+  - W8（MMA 引擎）：`ISSUE_P`、`ISSUE_O`——在 `utcmma` **发射前**（已过 barrier wait），即纯发射时刻；
+    `KV_WAIT`——在 `bar_KV_full.wait` **之前**（`bar_P_empty.wait` 之后），故 `T_KV = ISSUE_P − KV_WAIT` 直测 W8 卡在 KV-gather（env2）的纯时间。
   - WG3（softmax，cta0 lane0）：`QK_DONE`、`P_EMPTY`、`SV_DONE`、`S_O_FULL`，外加 `DID_RESCALE` 位。
+  - 注：`KV_WAIT` 这个 W8 戳会**轻微扰动** `qk_occ/pv_occ` 的发射窗口拆分（8-戳版 qk_occ 偏小、pv_occ 偏大）；
+    判定用对插桩稳健的 **II、T_KV、softmax 段（WG3 戳）**，不依赖 qk_occ/pv_occ 细分。
 - **正确性**：插桩（宏开）版对 4 个 small_topk 形状逐一对照 `ref`，`out`/`lse` 全部 PASS → 插桩数值零影响。
 - **时基**：clock64 是**每 SM** 周期计数；W8 与 cta0 的 WG3 在同一 SM，故可直接相减。**本文所有时间量一律用 clock64 周期（cyc）**，
   不换算 ns——cycle 数是 clock64 的直接读数，且 cycle-MFU 与运行时频率无关，最干净。（参考：rated boost ~1.965 GHz，但下面任何结论都不依赖它。）
@@ -48,7 +52,7 @@ small_topk 在常规数据下是 Fig A，只有 rescale 高频触发才进入 en
 
 > 注：跨 warp 的 `QK_DONE−ISSUE_P` / `SV_DONE−ISSUE_O`（"observed QK/PV"）含 softmax warp 到达 barrier 的延迟，
 > **不是** TC 串行 busy，故**不**用于判定（它们会让 `T_QK+T_PV>II` 出现负 bubble）。判定只用上表的同-warp 量。
-> 自洽校验：`qk_occ + pv_occ ≈ II`（实测 ~1240+~570≈1810 vs II≈1800 cyc）成立，说明 W8 自计时拆分可信。
+> 自洽校验：`qk_occ + pv_occ ≈ II`（实测 ~1170+~645≈1815 vs II≈1810 cyc）成立，说明 W8 自计时拆分可信。
 
 **判定规则**：`g1=slk1/II`、`g3=slk3/II`。`min(g1,g3) ≥ 8%` → 无 softmax 边卡 W8 → **资源界（TC/KV）**；
 否则裕量最小的那条环 binding（环1 或环3）。再用 s_kv 扫描把"TC/KV"细分：II 随 s_kv 不变 → TC；随 s_kv 上升 → KV/HBM。
@@ -58,35 +62,39 @@ small_topk 在常规数据下是 Fig A，只有 rescale 高频触发才进入 en
 ## 2. 实测结果（21 workload，topk=1024，**单位 = clock64 周期 cyc**）
 
 `TCmfu` = 持续 TC 利用率 = 每 block 总 MMA（QK+PV=1084 cyc）÷ II（QK、PV FLOP 相等，见 §7）。
-`qk_occ/pv_occ` 是 W8 发射窗口（非 MMA 时间，qk_occ 含 `bar_S_O_full` 等待）。
+`T_KV` = W8 卡在 `bar_KV_full.wait` 的纯时间（env2 KV-gather stall，7-戳新增直测）。
+`qk_occ/pv_occ` 是 W8 发射窗口（非 MMA 时间，qk_occ 含 `bar_S_O_full` 等待；8-戳版受 `KV_WAIT` 戳轻微扰动）。
 
 ```
-   s_q    s_kv  Nb |     II qk_occ pv_occ  T_SMa  T_SMl   slk1   slk3 |  TCmfu rsc% | verdict
-  1024    1024  16 |   1831   1292    563    160    202    418    250 |  59.2%   0 | RESOURCE (Fig A: TC)
-  1024    4096  16 |   1780   1254    560    159    196    406    248 |  60.9%   0 | RESOURCE (Fig A: TC)
-  1024    8192  16 |   1794   1242    582    162    190    402    243 |  60.4%   0 | RESOURCE (Fig A: TC)
-  1024   16384  16 |   1736   1176    589    169    180    407    279 |  62.5%   0 | RESOURCE (Fig A: TC)
-  1024   32768  16 |   1858   1178    589    166    205    416    236 |  58.3%   0 | RESOURCE (Fig A: TC)
-  1024   65536  16 |   1832   1136    562    150    190    389    224 |  59.2%   0 | RESOURCE (Fig A: TC)
-  1024  131072  16 |   1898   1217    578    170    188    404    276 |  57.1%   0 | RESOURCE (Fig A: TC)
-  2048    1024  16 |   1758   1202    568    175    194    380    276 |  61.7%   0 | RESOURCE (Fig A: TC)
-  2048    4096  16 |   1807   1248    574    163    204    388    235 |  60.0%   0 | RESOURCE (Fig A: TC)
-  2048    8192  16 |   1798   1254    552    164    183    420    301 |  60.3%   0 | RESOURCE (Fig A: TC)
-  2048   16384  16 |   1834   1283    556    165    188    402    250 |  59.1%   0 | RESOURCE (Fig A: TC)
-  2048   32768  16 |   1785   1224    570    174    184    398    249 |  60.7%   0 | RESOURCE (Fig A: TC)
-  2048   65536  16 |   1774   1235    573    180    196    380    263 |  61.1%   0 | RESOURCE (Fig A: TC)
-  2048  131072  16 |   1840   1260    562    157    188    404    256 |  58.9%   0 | RESOURCE (Fig A: TC)
-  4096    1024  16 |   1847   1284    566    172    264    380    243 |  58.7%   0 | RESOURCE (Fig A: TC)
-  4096    4096  16 |   1792   1218    578    155    210    415    246 |  60.5%   0 | RESOURCE (Fig A: TC)
-  4096    8192  16 |   1828   1242    578    154    196    421    260 |  59.3%   0 | RESOURCE (Fig A: TC)
-  4096   16384  16 |   1812   1266    566    158    186    410    284 |  59.8%   0 | RESOURCE (Fig A: TC)
-  4096   32768  16 |   1860   1178    594    157    189    412    252 |  58.3%   0 | RESOURCE (Fig A: TC)
-  4096   65536  16 |   1863   1260    574    154    190    415    270 |  58.2%   0 | RESOURCE (Fig A: TC)
-  4096  131072  16 |   1789   1227    564    160    186    383    240 |  60.6%   0 | RESOURCE (Fig A: TC)
+   s_q    s_kv  Nb |     II qk_occ pv_occ   T_KV  T_SMa  T_SMl   slk1   slk3 |  TCmfu rsc% | verdict
+  1024    1024  16 |   1814   1171    648    114    165    183    492    248 |  59.8%   0 | RESOURCE (Fig A: TC)
+  1024    4096  16 |   1794   1144    648    107    170    192    476    244 |  60.4%   0 | RESOURCE (Fig A: TC)
+  1024    8192  16 |   1802   1169    642    106    164    185    483    244 |  60.2%   0 | RESOURCE (Fig A: TC)
+  1024   16384  16 |   1882   1266    626    110    168    198    462    258 |  57.6%   0 | RESOURCE (Fig A: TC)
+  1024   32768  16 |   1814   1068    658    110    170    188    472    244 |  59.8%   0 | RESOURCE (Fig A: TC)
+  1024   65536  16 |   1799   1150    656    106    158    184    487    240 |  60.3%   0 | RESOURCE (Fig A: TC)
+  1024  131072  16 |   1858   1166    638    108    170    182    476    293 |  58.4%   0 | RESOURCE (Fig A: TC)
+  2048    1024  16 |   1802   1152    648    130    164    180    498    270 |  60.2%   0 | RESOURCE (Fig A: TC)
+  2048    4096  16 |   1793   1156    646    114    162    186    488    268 |  60.5%   0 | RESOURCE (Fig A: TC)
+  2048    8192  16 |   1791   1111    658    109    165    186    500    226 |  60.5%   0 | RESOURCE (Fig A: TC)
+  2048   16384  16 |   1773   1154    640    110    164    177    474    272 |  61.2%   0 | RESOURCE (Fig A: TC)
+  2048   32768  16 |   1837   1151    640    112    164    188    456    258 |  59.0%   0 | RESOURCE (Fig A: TC)
+  2048   65536  16 |   1848   1166    658    108    154    186    480    253 |  58.7%   0 | RESOURCE (Fig A: TC)
+  2048  131072  16 |   1766   1148    637    108    168    180    480    274 |  61.4%   0 | RESOURCE (Fig A: TC)
+  4096    1024  16 |   1812   1176    652    107    168    190    468    220 |  59.8%   0 | RESOURCE (Fig A: TC)
+  4096    4096  16 |   1822   1203    632    106    164    192    466    250 |  59.5%   0 | RESOURCE (Fig A: TC)
+  4096    8192  16 |   1856   1229    642    106    177    189    466    257 |  58.4%   0 | RESOURCE (Fig A: TC)
+  4096   16384  16 |   1812   1188    644    104    166    192    474    262 |  59.8%   0 | RESOURCE (Fig A: TC)
+  4096   32768  16 |   1797   1176    642    106    158    182    492    274 |  60.3%   0 | RESOURCE (Fig A: TC)
+  4096   65536  16 |   1854   1212    628    110    160    181    484    283 |  58.5%   0 | RESOURCE (Fig A: TC)
+  4096  131072  16 |   1937   1174    646    104    158    184    480    256 |  56.0%   0 | RESOURCE (Fig A: TC)
 ```
 
-中位数：`II≈1810`、`qk_occ≈1240`、`pv_occ≈570`、`T_SMa≈160`、`T_SMl≈190`、`slk1≈405`、`slk3≈250` cyc；
-**`TCmfu≈60%`**（TC 是最紧资源，但每 block 约 40% 是发射/barrier 气泡）。
+中位数：`II≈1810`、`qk_occ≈1170`、`pv_occ≈645`、**`T_KV≈108`**、`T_SMa≈165`、`T_SMl≈186`、`slk1≈480`、`slk3≈256` cyc；
+**`TCmfu≈60%`**（tensor 管线是最紧资源；那 40% 气泡的真实归因 = 延迟/smem-bank/barrier，NCU 直测见 **§8**）。
+**关键：`T_KV≈108 cyc 对 s_kv（1024→131072，128×）几乎不变（恒占 II 的 ~6%）** → B200 的 KV-gather 被 HBM3e+4-deep 预取
+**完全藏住，已由 `T_KV` 戳直测坐实**（不再靠"II 对 s_kv 不变"反推）；这正是 Thor 上暴涨到 77–95% 的同一个 stage（见
+[Thor vs B200 对比](flashmla_small_topk_thor_vs_b200.md) §3.5）。
 
 ---
 
@@ -96,16 +104,17 @@ small_topk 在常规数据下是 Fig A，只有 rescale 高频触发才进入 en
    - **对 s_q 不变**（1024→4096，cluster 数从 1024 涨到 4096，远超 74 满载）：稳态 II 与 occupancy/wave 数无关
      → 除 TC 外没有全局资源争用，每个 cluster 的流水线以同一速率跑。
    - **对 s_kv 不变**（1024→131072，128×）：topk 固定 → 每 block 仍 gather 64 token，但 s_kv 越大 indices 越分散、
-     L2 命中越差。II 纹丝不动 → `NUM_K_BUFS=4` 的 KV 预取**完全把 gather 藏在 TC 后面**
-     → **不是 KV/HBM 带宽界**，是**纯 TC 界**。这把逐行的 "TC/KV" 收敛到 **TC**（且 §7 的 MFU 也印证）。
+     L2 命中越差。II 纹丝不动，且新增的 **`T_KV` 戳直测 W8 卡在 `bar_KV_full.wait` 的时间恒为 ~108 cyc（~6% II）、对 s_kv 不变**
+     → `NUM_K_BUFS=4` 的 KV 预取**完全把 gather 藏在 TC 后面**（HBM3e ~8 TB/s）→ **不是 KV/HBM 带宽界**，是**纯 TC 界**。
+     这把逐行的 "TC/KV" 收敛到 **TC**（§7 的 MFU 也印证）。**对照 Thor**：同一 stage 在 LPDDR5X 上藏不住，大 s_kv 时 `T_KV` 占 II 的 77–95%、kernel 翻成带宽界（[Thor vs B200](flashmla_small_topk_thor_vs_b200.md)）。
 
-2. **`qk_occ ≈ 2.2 × pv_occ`**（≈1240 vs ≈570 cyc）—— ⚠️ **这是发射窗口的不对称，不是 FLOP**。
-   QK 与 PV 的 MAC **相等**（各 128·64·512 = 4.19M，见 §7），实际 MMA 耗时也相等（`obs_QK≈obs_PV`，比值 0.91）。
+2. **`qk_occ ≈ 1.8 × pv_occ`**（≈1170 vs ≈645 cyc）—— ⚠️ **这是发射窗口的不对称，不是 FLOP**。
+   QK 与 PV 的 MAC **相等**（各 128·64·512 = 4.19M，见 §7），实际 MMA 耗时也相当（`obs_QK≈obs_PV`，比值 0.85）。
    `qk_occ` 被撑大是因为 W8 发 PV 前等 `bar_S_O_full`，这段 barrier 等待落进了 QK→PV 的发射窗口。`II ≈ qk_occ + pv_occ` 仍是 TC 串行链 + 这段气泡。
 
 3. **两条 recurrence 环都有正裕量**：`slk1≈405 cyc（~22% II）`、`slk3≈250 cyc（~13% II）`，全程 > 0
    → softmax warpgroup 始终**先于** W8 需要的时刻把 P_empty / S_O_full 交付，**从不**卡 TC（无 softmax-recurrence binding）。
-   即图 A 成立（TC 是最紧资源、II 对 s_kv 不变）；但 TC **并非占满**——利用率仅 ~60%，余 ~40% 是发射/barrier/dual-gemm 气泡（§7）。
+   即图 A 成立（tensor 管线是最紧资源、II 对 s_kv 不变）；但管线**并非占满**——占用仅 ~60%，余 ~40% 是**延迟气泡**（long-latency tmem/smem 数据 + smem bank 冲突 + barrier，NCU 直测见 **§8**），非 FLOP 界、非带宽界。
 
 4. **环3 比环1 更紧**（`slk3 < slk1`，13% vs 22%）：O-rescale 链是离 binding 最近的一条；若 softmax late 段变重，
    它会**先于**环1 变成瓶颈（§5.5 已验证）。当前还有 ~13% 余量。这也是 `qk_occ` 比 `pv_occ` 大的原因——
@@ -137,18 +146,18 @@ small_topk 在 topk=1024 下 softmax 跟得上，落在资源界。**结论：�
 
 ```
  ramp |     II qk_occ pv_occ  T_SMl   slk3 rsc% |  bubble | verdict   (cyc, s_q=2048 topk=1024)
-    0 |   1787   1204    572    206    248    0 |    0.0% | RESOURCE (Fig A: TC-bound)
-    1 |   1794   1206    577    195    251    8 |    0.4% | RESOURCE (Fig A)
-    2 |   2006   1481    560    236    650   25 |   10.9% | RESOURCE (borderline)
-    4 |   2233   1659    570    881    263   67 |   20.0% | RecMII env3 (O-rescale) -- Fig B
-    8 |   2400   1831    577    871    234  100 |   25.5% | RecMII env3 -- Fig B
-   16 |   2425   1834    570    873    234  100 |   26.3% | RecMII env3 -- Fig B
-   32 |   2453   1886    574    861    242  100 |   27.2% | RecMII env3 -- Fig B
+    0 |   1816   1176    640    187    238    0 |    0.0% | RESOURCE (Fig A: TC-bound)
+    1 |   1808   1186    640    197    250    8 |   -0.4% | RESOURCE (Fig A)
+    2 |   2018   1439    628    262    571   25 |   10.0% | RESOURCE (borderline)
+    4 |   2278   1610    606    927    404   67 |   20.3% | RecMII env3 (O-rescale) -- Fig B
+    8 |   2424   1788    634    859    232  100 |   25.1% | RecMII env3 -- Fig B
+   16 |   2418   1782    649    869    232  100 |   24.9% | RecMII env3 -- Fig B
+   32 |   2422   1770    636    866    230  100 |   25.0% | RecMII env3 -- Fig B
 ```
 
 **结论：rescale 一旦高频触发，kernel 从 Fig A（TC 界）翻到 Fig B（env3 O-rescale 界）。**
-- `rsc%` 随 ramp 0→100%；`T_SMlate` 从 ~206 cyc 跳到 ~870 cyc（rescale_O 约是无 rescale late 段的 ~4–5×）。
-- `II` 从 1787 涨到 ~2450 cyc（**+27%**），增量**几乎全部落在 `qk_occ`**（1204→1886），`pv_occ` 不变
+- `rsc%` 随 ramp 0→100%；`T_SMlate` 从 ~187 cyc 跳到 ~865 cyc（rescale_O 约是无 rescale late 段的 ~4–5×）。
+- `II` 从 1816 涨到 ~2420 cyc（**+25%**），增量**几乎全部落在 `qk_occ`**（1176→1780），`pv_occ` 不变
   → W8 在发射 PV 前**卡在 `bar_S_O_full`** 上等 softmax 的 rescale 完成，正是 env3 把气泡灌进 TC 时间线。
 - bubble 在 rsc=100% 处**饱和在 ~27%**（不是翻倍）：rescale_O 由 softmax warpgroup 做、与较长的 QK MMA **部分重叠**，
   所以只露出约 1/4 的 TC 空转，而非完全串行化。
@@ -164,9 +173,9 @@ small_topk 在 topk=1024 下 softmax 跟得上，落在资源界。**结论：�
 - **只覆盖 topk=1024**（用户指定；topk=2048 在 prefill 下会被 dispatcher 路由到 regular kernel，未测）。
   topk 越小、N_blk 越少、fill/drain 占比越大，稳态结论可能变化——需单独扫 topk 才能补全。
 - ~~**rescale 分支未被触发**~~ → **已在 §5.5 验证**：构造命中 `cur_pi_max−mi>6` 的输入，rsc% 0→100%，
-  kernel 翻到 env3 主导（Fig B），II +27%。剩余开放点：真实推理数据里 rescale 的实际触发频率分布，决定它在多大程度上偏向 Fig B。
-- **KV（环2）为间接判定**：未直接给 gather/mask 打戳，靠"II 对 s_kv 不变"反推 KV 被藏住。
-  若要直接确认 KV 永不 binding，可按设计文档把 `T_G`/`T_MK` 戳补上（已留接口）。
+  kernel 翻到 env3 主导（Fig B），II +25%。剩余开放点：真实推理数据里 rescale 的实际触发频率分布，决定它在多大程度上偏向 Fig B。
+- ~~**KV（环2）为间接判定**~~ → **已直测**（7-戳新增 `KV_WAIT`）：B200 上 `T_KV≈108 cyc`、对 s_kv（128×）不变、仅占 II 的 ~6%
+  → gather 被 HBM3e + 4-deep 预取藏住，env2 在 B200 上**从不** binding。同一戳在 Thor 上直接读出 KV-gather 是唯一瓶颈（77–95% II）。
 - **单 tile 采样**：每个 workload 只取 cluster0/cta0 的第一个 tile（前 16 block），块间 II 有 ~10% 抖动；
   如需更稳的稳态估计可改多 tile 采样（设计文档 §5 已留选项）。
 
@@ -181,7 +190,8 @@ small_topk 在 topk=1024 下 softmax 跟得上，落在资源界。**结论：�
 | QK `P=Q·Kᵀ` | H_Q×B_TOPK = 128×64 | D_K=512 | 128·64·512 = 4.19M | **4.19M** |
 | PV `O+=S·V` | H_Q×D_V = 128×512 | B_TOPK=64 | 128·512·64 = 4.19M | **4.19M** |
 
-QK 与 PV 的 FLOP **相等**（标准 attention，`d_k = d_v` ⇒ 必相等）。
+QK 与 PV 的 FLOP **相等**（标准 attention，`d_k = d_v` ⇒ 必相等），**FLOP/SM 各 4.19M**。
+（`FLOP/SM = MAC/cluster`：FLOP = 2×MAC，再 ÷2 SM，两个因子恰好抵消 → 数值与 MAC/cluster 相同，都是 4.19M，**不是 8.39M**。）
 
 > 易错点：QK 在 tmem 占 `N = B_TOPK×2 = 128` 列，但那**不是 128 个 token**，而是 **dual-gemm 的 split-K 布局**——
 > 64 token × 2 个 K-partial（每片 K=256），由
@@ -189,20 +199,26 @@ QK 与 PV 的 FLOP **相等**（标准 attention，`d_k = d_v` ⇒ 必相等）�
 > （注释 "dual gemm... two P pieces... reduced into one"）相加还原成 64 token。
 > 故 QK MAC = `128(N)×256(K/片) = 64(token)×512(K) = 4.19M`，不要同时用 N=128 与 K=512。
 
-直接实证：kernel 戳点 `obs_QK = QK_DONE−ISSUE_P` 与 `obs_PV = SV_DONE−ISSUE_O`（跨 warp）实测
-**obs_QK≈1224 ≈ obs_PV≈1340（比值 0.91）** → 两个 MMA 耗时相等。`qk_occ:pv_occ≈2.2`（§3.2）是 **W8 发射窗口**
+直接实证：kernel 戳点 `obs_QK = QK_DONE−ISSUE_P` 与 `obs_PV = SV_DONE−ISSUE_O`（QK/PV 实际 MMA 完成延迟）
+实测 **obs_QK≈1142 ≈ obs_PV≈1346（比值 0.85）** → 两个 MMA 耗时相当（同量级，QK 不是 PV 的 2×）。`qk_occ:pv_occ≈1.8`（§3.2）是 **W8 发射窗口**
 不对称（发 PV 前等 `bar_S_O_full` 落进 qk_occ），不是 MMA 时间、与 FLOP 无关。
 （更硬的同-warp 直测见 Thor 文档 §3.6：W8 等自己发的 MMA retire，`T_QK_pure ≈ T_PV_pure ≈ 825 cyc, ratio 1.00`。）
 
-**持续 TC MFU**（用每 block 总 MMA ÷ II；不用会被 barrier 污染的 qk_occ/pv_occ 拆分）：
+**持续 TC MFU**（只有一个，不存在"QK MFU vs PV MFU"的 per-op 拆分）：QK 与 PV **FLOP/SM 相等、各 4.19M**，
+各自理论占用 `4.19M/7737 ≈ 542 cyc`、**相等**（实证 `obs_QK≈obs_PV`）。每 block TC 总活 = 两个 MMA 之和：
 ```
-总 MMA FLOP/block = QK + PV = 8.39M/SM ;  理论 cyc = 8.39M/7737 ≈ 1084
-持续吞吐 = 8.39M / II(≈1810) ≈ 4635 FLOP/cyc/SM ≈ 峰值 7737 的 60%
+QK 4.19M + PV 4.19M = 8.39M FLOP/SM ;  理论 cyc = 542 + 542 = 1084
+持续 TC MFU = 1084 / II(≈1810) ≈ 60%      （等价：8.39M/II ≈ 4635 FLOP/cyc/SM ÷ 峰值 7737）
 ```
 （B200 BF16 dense ~2.25 PFLOPS @ 148 SM、~1.965 GHz → `7737 FLOP/cyc/SM`，硬件常数，cycle-MFU 不依赖运行时频率。）
 
-- **B200 上 TC 利用率 ≈ 60%**：每 block 约 40% 是发射/握手/recurrence/dual-gemm reduce 气泡。即 kernel **TC-limited 但未占满**。
-  这与「图 A」一致：II 对 s_kv/s_q 不变、softmax 不卡 W8（非带宽界、非 softmax-recurrence 界），TC 是最紧资源。Thor 大 s_kv 下这 40% 被更大的 KV-gather 气泡淹没（图 C）。
+> ⚠️ 纠正一个易错分析：**不要**把 QK 当成 PV 的 2×（8.39M）、也**不要**用 `QK_FLOP/qk_occ` 算"QK MFU≈88%、PV MFU≈95%"这种 per-op 数。
+> 两者 FLOP 相等（`d_k=d_v` ⇒ 必相等）、MMA 实际耗时也相等（`obs_QK≈obs_PV`）；`qk_occ:pv_occ≈1.8` 只是 W8 发射窗口被
+> `bar_S_O_full` 等待撑大（§3.2），与 FLOP/MMA 时间无关。正确的指标是上面这**一个**持续 TC MFU ≈ 60%。
+
+- **B200 上 tensor-core 管线占用 ≈ 60%**：每 block 约 40% 是气泡。**这 40% 的真实归因见 §8（clock64 深戳 + NCU 直测）**：
+  不是"TC 在以峰值跑 matmul 却闲 40%"，而是 tensor 管线 active 时近峰值、却被 **long-latency tmem/smem 数据 + smem bank 冲突 + 跨 warp barrier** 饿出 40% 空转（**延迟界**，非 FLOP 界、非 HBM 带宽界）。
+  这与「图 A」一致：II 对 s_kv/s_q 不变（非带宽界）。Thor 大 s_kv 下这 40% 被更大的 KV-gather 气泡淹没（图 C）。
 - **峰值交叉验证**：实测 `4635 FLOP/cyc/SM > 1.1 PFLOPS 对应的 3783` → 若峰值是 1.1 PF 就 >100% MFU（不可能）→ **数据排除 1.1 PF，支持 ≈2.25 PFLOPS**。
 
 **T_SMl（非 TC 操作，MFU 不适用，仅量级核对）**：
@@ -212,6 +228,62 @@ QK 与 PV 的 FLOP **相等**（标准 attention，`d_k = d_v` ⇒ 必相等）�
 
 > 残余不确定：上面理论 cyc 用了"2.25 PFLOPS @ 1.965 GHz"这一对外参数推 `FLOP/cyc/SM`；若想把 MFU 钉到 ±1%，
 > 可用 `3rdparty/microbench-blackwell` 跑一个大尺寸 dense bf16 GEMM microbench，实测这台机器的 TC 峰值来标定。
+
+---
+
+## 8. B200 平台：40% 气泡的真实归因（clock64 深戳 + NCU 直测）
+
+> 平台：**NVIDIA B200（sm_100f，148 SM，HBM3e），CUDA 13.3 / torch 2.12.1+cu130**。
+> 对 §2/§7 那 ~40%（II 高于 matmul 峰值时间 1084 cyc 的部分）做两套**独立**拆解，结论一致：**这是延迟界，不是 FLOP 界、也不是 HBM 带宽界。**
+> 取 `s_kv=1024`（TC-bound 档，gather 命中 cache、无 rescale，最干净地暴露这 40%）。
+
+### 8.1 clock64 深戳（`FLASHMLA_PROF_DEEP`）—— producer（W8）时间线
+
+在 `issue_P/issue_O` 各加 2 戳（`P_ENTER/QK_ISSUED`、`O_ENTER/PV_ISSUED`），把 II 拆成 barrier 等待 vs MMA 发射：
+
+```
+II≈1810 cyc | P_empty等待 116(6%) | KV等待 108(6%) | QK发射 254(14%) | env3(等bar_S_O_full) 602(33%) | PV发射 136(7%) | residual 604(33%)
+W8 真正发射 MMA(QK+PV) = 21% ;  其余 79% = barrier 等待 + 每-block 搬运/提交/描述符开销
+```
+
+- `tcgen05.mma` 是**异步发射**，W8 发射只占 **21%**；matmul 在背景异步执行（不在 W8 时间线里）。
+- **纠正一处早期误读**：`slk3>0` **不**代表 softmax 不卡 W8——深戳显示 W8 在 `bar_S_O_full` 上**实等 ~360 cyc**（env3 的 602 减去 issue_O setup ~240），即 softmax→S→PV 递归真有 ~20% II 的等待。
+- `residual 33%` = 每 block 固定开销：3× `tcgen05.commit` + ring-buffer 推进 + cute layout/描述符构造 + 循环控制。
+
+### 8.2 NCU `--set full` —— TC 执行侧 + SM 全局
+
+报告：[`ncu_small_topk_s1024.ncu-rep`](ncu_small_topk_s1024.ncu-rep)（B200，kernel duration 261.7 µs）。
+
+| 指标 | 值 | 读数 |
+|---|---|---|
+| DRAM / L2 吞吐 | **10.8% / 20%** | **非 HBM/L2 带宽界**（印证 §3.5 的 T_KV≈6%） |
+| tensor-core 管线占用 | **60%** | matmul 执行占 tc-pipe ~60%，与 FLOP-MFU 60% 一致（active 时近峰值） |
+| Issue Slots Busy | 31% | 发射槽大量空闲 |
+| Eligible warps / No Eligible | **0.44（of 4）/ 67%** | **调度器被饿死 → 延迟界** |
+| Warp cycles / inst | 12.1 | 每发射 1 条指令停 12 cyc |
+| stall **long_scoreboard** | **4.28（35%）** | 等**长延迟 tmem / L1TEX 数据** |
+| stall barrier / short_scoreboard | 1.45（12%）/ 0.79（7%） | 跨 warp 交接（env3）/ 等 smem 数据 |
+| shared-mem 管线 / bank 冲突 | 52–55% / **≈3×（每次 load）** | smem 搬运重且严重 bank 冲突（4.1M 冲突 / 1.35M load） |
+
+### 8.3 结论（B200）
+
+**这条 kernel 在 B200 上是延迟界**：tensor-core 管线 60% 占用、active 时近峰值，但 **40% 在空转**，因为产销 warp 停在
+**① 长延迟 tmem/L1TEX 数据（`long_scoreboard 35%`）② smem bank 冲突（≈3×）③ 跨 warp barrier（`12%`，即 env3 交接）** 上。
+`B_TOPK=64` 的小 tile 产生的独立工作不足以隐藏这些 tmem/smem 往返延迟（`No Eligible 67%`、`eligible 0.44/4`）。
+
+> ⚠️ 措辞与早期分析的两处修正：
+> 1. **不是** "TC 在以峰值跑 matmul 但闲 40%"；matmul 执行占 tc-pipe 的主体（~60%），40% 是被**延迟/同步/bank 冲突**饿出来的气泡。
+> 2. NCU 的 `hmma 子管线 22%` **不能**读成 "matmul 只占 22%"——那会违反 FLOP 守恒（22% 周期做完全部 FLOP 等于 2.7× 峰值，不可能）；它是个更窄的 issue-port 计数，非 matmul 执行占用。matmul 执行占用以 tc-pipe 60% 为准。
+> 3. 对照 §3.5：同一档 NCU `DRAM 10.8%` 与 `T_KV≈6%` 互证 gather 被藏住（非带宽界）。
+
+### 8.4 可动的优化杠杆
+
+- **smem bank 冲突（≈3× on loads）**：重排 `P_exchange`（dual-gemm 规约缓冲）/`S`/KV-staging 的 swizzle/padding —— 最直接。
+- **P-tmem / O-tmem 单缓冲 → 双缓冲**：隐藏 env3（`bar_S_O_full`）的 ~360 cyc 等待；受 tmem 容量约束。
+- **tile 太小**是根因，但 `B_TOPK=64` 由稀疏 topk 设计定死，改不动。
+
+> 复现：`FLASHMLA_PROF_DEEP=1` 重编 → `tools/prof_small_topk.py`（出 II 深分解）；
+> NCU：`ncu -k "regex:sparse_attn_fwd_for_small_topk" -s 0 -c 1 --set full -f -o ncu_small_topk_s1024 .venv/bin/python tools/_ncu_oneshot.py 1024 1024 1024`。
 
 ---
 

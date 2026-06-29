@@ -57,9 +57,10 @@
 
 ## 2. 逐 workload 对比（topk=1024，单位 = clock64 周期 cyc）
 
-`IIx = II_thor / II_b200`。`T_KV_t` = Thor 上 W8 卡在 `bar_KV_full.wait` 的纯时间（§3.5 戳），
-`KV/II = T_KV/II`，`bind_thor` 直接由它判定（≥45% KV-gather，20–45% 部分，<20% TC）。
-（脚本 [`tools/compare_thor_b200.py`](../../tools/compare_thor_b200.py) 实时输出；B200 json 早于 `T_KV` 戳，其 `T_KV≈0` 由「II 对 s_kv 恒定」反证。）
+`IIx = II_thor / II_b200`。`T_KV_b`/`T_KV_t` = B200/Thor 上 W8 卡在 `bar_KV_full.wait` 的纯时间（§3.5 戳，7-戳直测），
+`KVb/II`、`KVt/II` = 各自占 II 的比例；`bind_thor` 由 `KVt/II` 判定（≥45% KV-gather，20–45% 部分，<20% TC）。
+**关键对比**：`T_KV_b` 直测 ~104–130 cyc、**对 s_kv（128×）不变、恒占 II 的 5–7%** → B200 gather 全被 HBM3e+4-deep 预取藏住；
+而 Thor 的 `KVt/II` 在大 s_kv 飙到 **77–103%** → 同一 stage 在 LPDDR5X 上藏不住。（脚本 [`tools/compare_thor_b200.py`](../../tools/compare_thor_b200.py) 实时输出，全 21 行。）
 
 ```
   s_q    s_kv |  II_b200  II_thor   IIx | qkocc_b qkocc_t |  T_KV_t  KV/II  bind_thor   (Thor 锁频 1197MHz)
@@ -85,7 +86,9 @@
 - **Softmax 段（WG3 戳，不受 W8 的 `T_KV` 戳扰动）**：`T_SMa` 160/169·175/173·172/170、`T_SMlate` 202/196·194/194·264/208 → **逐 cyc 相等**。
 - QK/PV 的 `qk_occ:pv_occ` 细分对 W8 插桩敏感（含 `T_KV` 戳的 build 下 qk_occ 偏小），故计算-stage 等价性以 II + softmax 为准，而非细分读数。
 
-> 干净的 6-戳版（无 `T_KV`，不扰动 W8）s_kv=1024 实测 `qk_occ≈1130–1160`、`pv_occ≈570–590`，与 B200（~1240/~570）逐 cyc 吻合 —— 见原始 [B200 结果文档](flashmla_small_topk_clock64_results.md) §2 与上一版 sweep。
+> 插桩版本说明：B200 现已用同一 **7-戳（8-slot）版**重跑（[B200 结果文档](flashmla_small_topk_clock64_results.md) §2），`qk_occ≈1170`、`pv_occ≈645`；
+> 历史 **6-戳干净版**（无 `T_KV`，不扰动 W8）B200 为 `qk_occ≈1240`、`pv_occ≈570`，Thor 同口径为 `1130–1160 / 570–590`。
+> 两口径下 B200 与 Thor 的 qk_occ/pv_occ 都逐 cyc 同量级；但因该细分对 W8 插桩敏感，**计算-stage 等价性仍以 II + softmax 为准**。
 
 ---
 
@@ -149,6 +152,7 @@ Thor sweep（topk=1024，**锁频 1197MHz**）：
  1024   16384 |    8672   7751   89%   KV-gather    ‖  2048    8192 |    4246   3556   84%  KV-gather
  1024   65536 |    8073   7440   92%   KV-gather    ‖  2048   65536 |    6823   5954   87%  KV-gather
 ```
+（`KV/II` 偶尔略超 100% 是 T_KV 与 II 取各自 block 中位数的口径噪声——含义为"几乎整个 II 都是 KV-gather 等待"。）
 
 - **KV 命中 cache（小 s_kv、或高 s_q 摊薄）**：`T_KV` 仅占 II 的 ~6–8% → gather 藏在 TC 后面 → **TC-bound**。
 - **KV 不命中（大 s_kv）**：`T_KV` 占 II 的 **~80–98%** → 每 block 的时间几乎全是 W8 在等 KV gather → **env2（KV-gather/HBM 带宽）binding，直测坐实**（不再依赖 §3 的 slk 排除法）。

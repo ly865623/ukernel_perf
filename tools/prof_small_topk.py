@@ -49,7 +49,10 @@ import lib  # noqa: E402  (FlashMLA/tests/lib.py)
 import gpu_clock  # noqa: E402  (hard clock-lock constraint)
 
 # Slot indices (keep in sync with prof_host.h)
-ISSUE_P, ISSUE_O, QK_DONE, P_EMPTY, SV_DONE, S_O_FULL, DID_RESCALE, KV_WAIT = range(8)
+(ISSUE_P, ISSUE_O, QK_DONE, P_EMPTY, SV_DONE, S_O_FULL, DID_RESCALE, KV_WAIT,
+ P_ENTER, QK_ISSUED, O_ENTER, PV_ISSUED,
+ QK_WAIT_ENTER, SV_WAIT_ENTER,   # 8-13: FLASHMLA_PROF_DEEP
+ QK_SELF, PV_SELF) = range(16)   # 14-15: FLASHMLA_PROF_MMA_LAT (true MMA latency on W8)
 
 # --- B200 tensor-core theory, for sustained TC MFU ---
 # Kernel config: H_Q=128, B_TOPK=64, D_K=512, D_V=512; cluster = 2 CTA = 2 SM.
@@ -116,6 +119,9 @@ def analyze(buf, nblk, trim=2):
 
     II, qk_occ, pv_occ, T_SMa, T_SMlate, slack1, slack3, rescale = ([] for _ in range(8))
     obs_QK, obs_PV, T_KV = [], [], []
+    env1_wait, QK_issue, env3_wait, PV_issue = [], [], [], []   # deep slots
+    qk_wait, sv_wait = [], []   # softmax block-time on each MMA-completion barrier (validation)
+    L_qk, L_pv = [], []         # true single-MMA latency on W8 (FLASHMLA_PROF_MMA_LAT)
     for k in range(n):
         II.append(_sub(col(ISSUE_P, k + 1), col(ISSUE_P, k)))
         qk_occ.append(_sub(col(ISSUE_O, k - 1), col(ISSUE_P, k)))
@@ -131,6 +137,17 @@ def analyze(buf, nblk, trim=2):
         # exec time and NOT the steady-state gather period (= II). For bandwidth use 64KB/II, not /T_KV.
         T_KV.append(_sub(col(ISSUE_P, k), col(KV_WAIT, k)))
         rescale.append(b[k][DID_RESCALE] if k < n else 0)
+        # --- deep slots (FLASHMLA_PROF_DEEP); None unless built with it ---
+        env1_wait.append(_sub(col(KV_WAIT, k), col(P_ENTER, k)))       # bar_P_empty.wait
+        QK_issue.append(_sub(col(QK_ISSUED, k), col(ISSUE_P, k)))      # QK MMA issue back-pressure (TC accept)
+        env3_wait.append(_sub(col(ISSUE_O, k), col(O_ENTER, k)))       # bar_S_O_full.wait
+        PV_issue.append(_sub(col(PV_ISSUED, k), col(ISSUE_O, k)))      # PV MMA issue back-pressure (TC accept)
+        # validation: how long softmax was blocked on each MMA-completion barrier.
+        qk_wait.append(_sub(col(QK_DONE, k), col(QK_WAIT_ENTER, k)))   # >0 => QK_DONE is completion-limited
+        sv_wait.append(_sub(col(SV_DONE, k), col(SV_WAIT_ENTER, k)))   # >0 => SV_DONE is completion-limited
+        # FLASHMLA_PROF_MMA_LAT: true single-MMA latency on the issuing warp (no cross-warp delta)
+        L_qk.append(_sub(col(QK_SELF, k), col(ISSUE_P, k)))
+        L_pv.append(_sub(col(PV_SELF, k), col(ISSUE_O, k)))
 
     lo, hi = trim, max(trim + 1, n - trim)
     sl = slice(lo, hi)
@@ -159,7 +176,22 @@ def analyze(buf, nblk, trim=2):
         "rescale_frac": sum(rescale[lo:hi]) / max(1, hi - lo),
         # Portable artifact: per-inner-block rescale bitmap (data-dependent, platform-invariant).
         "did_rescale": [int(x) for x in rescale[:n]],
+        # Deep decomposition of II (FLASHMLA_PROF_DEEP). None unless built with it.
+        "env1_wait": median(env1_wait[sl]),
+        "QK_issue": median(QK_issue[sl]),
+        "env3_wait": median(env3_wait[sl]),
+        "PV_issue": median(PV_issue[sl]),
+        # Validation: softmax block-time on the MMA-completion barriers (>0 => completion-limited).
+        "qk_wait": median(qk_wait[sl]),
+        "sv_wait": median(sv_wait[sl]),
+        # True single-MMA latency on the issuing warp W8 (FLASHMLA_PROF_MMA_LAT).
+        "L_qk": median(L_qk[sl]),
+        "L_pv": median(L_pv[sl]),
     }
+    # residual = II - (all measured sub-segments). Captures umma_arrive/commit, rs.update,
+    # loop tail, tensor-descriptor setup, tcgen05 fences -- i.e. fixed per-block overhead.
+    _parts = [agg["env1_wait"], agg["T_KVwait"], agg["QK_issue"], agg["env3_wait"], agg["PV_issue"]]
+    agg["residual"] = (agg["II"] - sum(_parts)) if (agg["II"] is not None and all(p is not None for p in _parts)) else None
     series = dict(II=II, qk_occ=qk_occ, pv_occ=pv_occ, T_SMa=T_SMa,
                   T_SMlate=T_SMlate, T_KVwait=T_KV, slack1=slack1, slack3=slack3,
                   rescale=rescale)
@@ -255,6 +287,48 @@ def main():
                   f"{f(agg['T_KVwait'])} {f(agg['T_SMa'])} {f(agg['T_SMlate'])} "
                   f"{f(agg['slack1'])} {f(agg['slack3'])} | {m(tc_mfu)} "
                   f"{agg['rescale_frac']*100:4.0f} | {cls['verdict']}")
+
+    # --- deep decomposition of II (only if built with FLASHMLA_PROF_DEEP) ---
+    if rows and rows[0]["agg_cycles"].get("QK_issue") is not None:
+        print("\n# II decomposition (FLASHMLA_PROF_DEEP). cyc + % of II. "
+              "QKiss/PViss = MMA-issue back-pressure on W8 (TC accept rate); the rest = waits/overhead.")
+        dh = (f"{'s_q':>6} {'s_kv':>7} | {'II':>6} | {'env1':>9} {'T_KV':>9} {'QKiss':>10} "
+              f"{'env3':>9} {'PViss':>10} {'resid':>9} | {'TC_iss%':>7}")
+        print(dh); print("-" * len(dh))
+        for rec in rows:
+            a = rec["agg_cycles"]; II = a["II"]
+            def fp(x):
+                return f"{x:5.0f}({x/II*100:3.0f}%)" if (x is not None and II) else "      n/a"
+            tc_iss = ((a["QK_issue"] + a["PV_issue"]) / II) if II else None
+            tc_iss_s = f"{tc_iss*100:6.1f}%" if tc_iss is not None else "    n/a"
+            print(f"{rec['s_q']:6d} {rec['s_kv']:7d} | {II:6.0f} | "
+                  f"{fp(a['env1_wait'])} {fp(a['T_KVwait'])} {fp(a['QK_issue'])} "
+                  f"{fp(a['env3_wait'])} {fp(a['PV_issue'])} {fp(a['residual'])} | {tc_iss_s}")
+
+        # validation of the cross-warp completion stamps obs_QK/obs_PV
+        if rows[0]["agg_cycles"].get("qk_wait") is not None:
+            print("\n# obs_QK/obs_PV validation: softmax block-time on each MMA-completion barrier.")
+            print("#   qk_wait = QK_DONE - QK_WAIT_ENTER ; sv_wait = SV_DONE - SV_WAIT_ENTER (cyc).")
+            print("#   wait >> 0  => stamp is MMA-COMPLETION-limited (softmax was already blocked)")
+            print("#               => obs = true MMA latency + small mbarrier wakeup (clean).")
+            print("#   wait ~ 0   => softmax ARRIVED LATE => obs reflects softmax arrival (biased).")
+            has_self = rows[0]["agg_cycles"].get("L_qk") is not None
+            extra = f" {'L_qk*':>7} {'L_pv*':>7} |" if has_self else ""
+            vh = (f"{'s_q':>6} {'s_kv':>7} | {'qk_wait':>8} {'obs_QK':>7} | "
+                  f"{'sv_wait':>8} {'obs_PV':>7} |{extra} verdict")
+            print(vh); print("-" * len(vh))
+            if has_self:
+                print("#   L_qk*/L_pv* = TRUE single-MMA latency on W8 (FLASHMLA_PROF_MMA_LAT, no cross-warp delta).")
+            for rec in rows:
+                a = rec["agg_cycles"]
+                qw, sw = a.get("qk_wait"), a.get("sv_wait")
+                ok = (qw is not None and sw is not None and qw > 50 and sw > 50)
+                v = "completion-limited (obs valid)" if ok else "check (arrival-limited?)"
+                def g(x):
+                    return f"{x:7.0f}" if x is not None else "    n/a"
+                ex = f" {g(a.get('L_qk'))} {g(a.get('L_pv'))} |" if has_self else ""
+                print(f"{rec['s_q']:6d} {rec['s_kv']:7d} | {g(qw)} {g(a['obs_QK'])} | "
+                      f"{g(sw)} {g(a['obs_PV'])} |{ex} {v}")
 
     Path(args.out).write_text(json.dumps(
         {"unit": "clock64_cycles",
