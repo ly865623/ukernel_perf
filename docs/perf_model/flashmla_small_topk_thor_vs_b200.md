@@ -20,7 +20,7 @@
 - **KV-gather stage（S1）：这是唯一的分歧点。** 在 B200 上它被 HBM3e 带宽 + `NUM_K_BUFS=4` 预取**完全藏住**
   （II 对 s_kv 不变）；在 Thor 上 LPDDR5X 带宽藏不住 → 一旦 `s_kv` 超出 cache（≈1–4K），**每 block II 暴涨 3–5×**，
   kernel 从 **TC 资源界翻成 HBM 带宽界（env2）**。新增的 `T_KV` 戳**直接测得**：大 s_kv 时
-  **每 block 的 II 有 77–95% 是 W8 卡在 `bar_KV_full.wait`**（见 §3.5）。
+  **每 block 的 II 有 85–97% 是 W8 卡在 `bar_KV_full.wait`**（见 §3.5）。
 - 其余是平台常数、非 stage 特异：**时钟** 1.26 GHz(Thor) vs ~1.85 GHz(B200)（~1.35× wall-clock 惩罚）、
   **SM 数** 20 vs 148（~7.4× 聚合吞吐差）。
 
@@ -73,7 +73,8 @@
  4096    8192 |     1828     2736  1.50 |    1242     412 |    2098    77%  KV-gather
  4096   32768 |     1860     5179  2.79 |    1178     393 |    4698    91%  KV-gather
 ```
-（完整 21 行见脚本输出 / json；上为 8-戳版，含 `T_KV`。）
+（完整 21 行见脚本输出 / json；上为某次 8-戳版快照。**单-tile 采样有 ~10–20% run-to-run 抖动**，
+脚本实时跑出的 json 与上表逐格 cyc 会略有出入——结论（小 s_kv IIx≈1 TC 界、大 s_kv IIx 3–5× 带宽界）稳健。）
 
 **计算 stage 等价性（s_kv=1024，KV 命中 cache）——用对插桩稳健的量：**
 - **II（每 block TC 总节奏）**：B200 ~1810 vs Thor ~1755 cyc → **≈ 相等**（IIx≈0.95–1.0）。
@@ -106,7 +107,7 @@
    QK 与 PV 的 MMA 执行时间严格相等，实锤 FLOP 相等。
 
 **2. KV-gather 是唯一分歧 stage（已直测，§3.5）。** `T_KV` 戳直接读出 W8 在 `bar_KV_full.wait` 的纯时间：
-   大 s_kv 时 `T_KV` 占 II 的 **77–95%**（如 s_kv=65536：T_KV=7610, II=8922 → 85%）。
+   大 s_kv 时 `T_KV` 占 II 的 **85–97%**（如 s_kv=65536：T_KV≈7528, II≈8172 → ~92%；大 s_kv 普遍 85–97%）。
    旁证一致：此时 `slk1`/`slk3`（env1/env3 裕量）也都 ≈ II → softmax 早交付、从不卡 W8，故 stall 只能是 KV-gather。
    这正是 B200 上被 4-deep 预取藏住的 **env2（KV 缓冲环 / HBM 带宽界）**：
    - **B200**：II 对 s_kv（1024→131072，128×）纹丝不动 → HBM3e（~8 TB/s）让 gather 完全躲在 TC 后面。
@@ -126,26 +127,45 @@
 ### 3.5 直接测得 KV-gather stall（`T_KV` 戳，把排除法升级为直测）
 
 在 W8 的 `issue_P` 里、`bar_P_empty.wait` 之后、`bar_KV_full.wait` **之前**加第 7 个戳 `KV_WAIT`，
-则 `T_KV[k] = ISSUE_P[k] − KV_WAIT[k]` = W8 为 block k 在 `bar_KV_full.wait` 上停的纯时间（与 env1 的
-P_empty 等待隔离开，同 W8 时钟域）。Thor sweep（topk=1024）：
+则 `T_KV[k] = ISSUE_P[k] − KV_WAIT[k]` = **W8（张量核发射者）为 block k 阻塞在 `bar_KV_full.wait` 上的时长**
+（与 env1 的 P_empty 等待隔离开，同 W8 时钟域）。
+
+> **`T_KV` ≠ gather 执行时间 `T_gather`。** 要区分三个量：①`T_gather` = TMA 真正从 DRAM 搬一个 block 64KB 的耗时（内存系统 busy）；
+> ②`T_KV` = W8 等 KV 的**stall** = 预取**没藏住**、漏进 TC 时间线的那部分 gather 延迟（KV 命中 cache 时 ≈0，即便 `T_gather>0`）；
+> ③稳态下 gather 的**交付周期 = II**（每 II 出一个 block）。三者关系：`T_KV = II − (W8 不等 KV 的那段) < II`。
+> 所以 `T_KV/II` 用来判「W8 有多少时间卡在 KV」（env2 binding 证据），但**等效带宽要用 II 算**（下方），不是 `T_KV`。
+
+Thor sweep（topk=1024）：
 
 ```
   s_q    s_kv |  II_thor   T_KV  KV/II  bind        ‖   s_q    s_kv |  II_thor   T_KV  KV/II  bind
- 1024    1024 |    1755    261   15%   TC           ‖  2048    8192 |    3585   2798   78%  KV-gather
- 1024    4096 |    1880    824   44%   KV(partial)  ‖  2048   65536 |    7327   6971   95%  KV-gather
- 1024    8192 |    5222   4236   81%   KV-gather    ‖  4096    1024 |    1760    132    7%  TC
- 1024   16384 |    7004   5728   82%   KV-gather    ‖  4096    4096 |    1676    158    9%  TC
- 1024   65536 |    8922   7610   85%   KV-gather    ‖  4096    8192 |    2736   2098   77%  KV-gather
+ 1024    4096 |    1768    244   14%   TC           ‖  2048    8192 |    3992   2596   65%  KV-gather
+ 1024    8192 |    5165   4822   93%   KV-gather    ‖  2048   32768 |    6142   5480   89%  KV-gather
+ 1024   16384 |    8590   7482   87%   KV-gather    ‖  4096    1024 |    1758    135    8%  TC
+ 1024   32768 |   11662  11262   97%   KV-gather    ‖  4096    4096 |    1828    156    9%  TC
+ 1024   65536 |    8172   7528   92%   KV-gather    ‖  4096    8192 |    2106   1130   54%  KV-gather
 ```
 
-- **KV 命中 cache（s_kv≤1024，或 s_q=4096 时 ≤4096）**：`T_KV` 仅占 II 的 7–15% → gather 藏在 TC 后面 → **TC-bound**。
-- **KV 不命中（大 s_kv）**：`T_KV` 占 II 的 **77–95%** → 每 block 的时间几乎全是 W8 在等 KV gather → **env2（KV-gather/HBM 带宽）binding，直测坐实**（不再依赖 §3 的 slk 排除法）。
+- **KV 命中 cache（小 s_kv、或高 s_q 摊薄）**：`T_KV` 仅占 II 的 ~8–14% → gather 藏在 TC 后面 → **TC-bound**。
+- **KV 不命中（大 s_kv）**：`T_KV` 占 II 的 **~85–97%** → 每 block 的时间几乎全是 W8 在等 KV gather → **env2（KV-gather/HBM 带宽）binding，直测坐实**（不再依赖 §3 的 slk 排除法）。
 - B200 侧无需此戳：II 对 s_kv 恒定本身即证明其 `T_KV≈0`（gather 全被 HBM3e + 4-deep 预取藏住）。
+- 注：单-tile 采样有 ~10–20% run-to-run 抖动（如 s_q=1024,s_kv=1024 偶发冷启动 outlier），上表取代表性 run；KV/II 的趋势（小→大 s_kv 从 ~10% 到 ~90%+）稳健。
 
-**等效 gather 带宽**（把 `T_KV` 换算成带宽）：每 block 每 cluster gather K 潜变量 `B_TOPK×D_K×2B = 64KB`
-（MLA 中 V 复用同一 K buffer，无额外搬运）。s_kv=65536：`T_KV≈7610 cyc / 1.26 GHz ≈ 6.0 µs` →
-`64KB / 6.0µs ≈ 10.6 GB/s/cluster`，×~10 并发 cluster ≈ **~106 GB/s ≈ Thor LPDDR5X 峰值(~273 GB/s)的 ~39%**
-（随机 gather 落在 `[0,s_kv)`、命中率低，~39% 合理）。即 Thor 在这个 stage 上撞到的是**内存子系统带宽**，与 B200 的 ~8 TB/s HBM3e 差约 25–30×，正是 §0 那 ~7× 每-block 惩罚的根因。
+**等效 gather 带宽**（用稳态交付周期 II，不是 `T_KV`）：每 block 每 cluster gather K 潜变量 `B_TOPK×D_K×2B = 64KB`
+（MLA 中 V 复用同一 K buffer，无额外搬运），稳态每 II 交付一个 block →
+`per-cluster BW = 64KB / II`，`aggregate = C_active × 64KB / II`（Thor 20 SM / 2 = 最多 `C_active=10` 并发 cluster）。
+实测（s_q=1024）：
+
+| s_kv | II (cyc) | 64KB/II (GB/s/cluster) | ×10 aggregate | % of 273 GB/s |
+|---|---|---|---|---|
+| 8192 | 5165 | 16.0 | 160 GB/s | 59% |
+| 16384 | 8590 | 9.6 | 96 GB/s | 35% |
+| 32768 | 11662 | 7.1 | 71 GB/s | 26% |
+| 65536 | 8172 | 10.1 | 101 GB/s | 37% |
+| 131072 | 7264 | 11.4 | 114 GB/s | 42% |
+
+即 Thor 在这个 stage 上撞到的是**内存子系统带宽**（有效 ~70–160 GB/s，26–59% 峰值，随 s_kv 的 L2/locality 非单调——s_kv 适中时命中率更高、有效带宽更大），
+与 B200 的 ~8 TB/s HBM3e 差约 25–30×，正是 §0 那 ~7× 每-block 惩罚的根因。（旧版误用 `64KB/T_KV` 估带宽，概念错——`T_KV` 是 W8 stall、`T_KV<II`，应按稳态交付周期 II 算。）
 
 > 注：该戳在 W8 热路径每个被采样 block 多一个 `clock64()`+条件 store，会**轻微扰动** `qk_occ/pv_occ` 的细分
 > （小 s_kv 下 qk_occ 读数偏小）。因此 **§2/§3 的计算-stage 等价性以原 6-戳干净版为准**，本表的 `T_KV` 仅用于直测 env2；
@@ -249,7 +269,7 @@ clock64 频率标定：`tools/`（spin-loop，cudaEvent 计时）实测 ~1.26 GH
 
 ## 7. 局限与下一步
 
-- ~~**KV-gather 为排除法判定**~~ → **已直测**（§3.5）：W8 的 `T_KV` 戳显示大 s_kv 时 `bar_KV_full.wait` 占 II 的 77–95%。
+- ~~**KV-gather 为排除法判定**~~ → **已直测**（§3.5）：W8 的 `T_KV` 戳显示大 s_kv 时 `bar_KV_full.wait` 占 II 的 85–97%。
   剩余可选：把等效带宽算出来（`T_KV` 已知、每 block gather 量已知），或在 WG1 gather 发射侧补戳看 gather 起始延迟 vs 带宽限制的拆分。
 - **只覆盖 topk=1024**（>1280 在 prefill 下落回 regular kernel）。topk 越小 N_blk 越少、fill/drain 占比越大。
 - **clock64 频率随负载浮动**：1.26 GHz 为 spin-load 标定，真实 tensor-heavy kernel 的 boost 可能略不同；

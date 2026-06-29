@@ -125,7 +125,9 @@ def analyze(buf, nblk, trim=2):
         slack3.append(_sub(col(ISSUE_O, k), col(S_O_FULL, k)))
         obs_QK.append(_sub(col(QK_DONE, k), col(ISSUE_P, k)))
         obs_PV.append(_sub(col(SV_DONE, k + 1), col(ISSUE_O, k)))
-        # T_KVwait[k] = ISSUE_P[k] - KV_WAIT[k]: W8's stall in bar_KV_full.wait = gather stall (env2).
+        # T_KVwait[k] = ISSUE_P[k] - KV_WAIT[k]: W8's stall in bar_KV_full.wait (env2) -- the gather
+        # latency NOT hidden by the 4-deep prefetch, leaked into the TC timeline. NOT the raw gather
+        # exec time and NOT the steady-state gather period (= II). For bandwidth use 64KB/II, not /T_KV.
         T_KV.append(_sub(col(ISSUE_P, k), col(KV_WAIT, k)))
         rescale.append(b[k][DID_RESCALE] if k < n else 0)
 

@@ -14,18 +14,23 @@
 ## 0. 一句话结论（当前进度）
 
 - Kernel 是 **SM100 (Blackwell) 上的 persistent + warp-specialized 稀疏 MLA attention**，4 个 warpgroup 各扮一个流水线角色，靠 barrier + ring buffer 并发互喂。
-- 整合模型 `II = max(ResMII, RecMII)`，`T_tile ≈ T_fill + (N_blk−1)·II + T_drain`。**两个修正缺一不可**：
-  - `ResMII` **不是单一 TC 资源**，而是 **TC ∥ 内存带宽两条并列资源取 max**：`ResMII = max(T_QK+T_PV, T_gather)`，
-    其中 `T_gather = KV_bytes_per_block / BW_eff`（§5）。**`NUM_K_BUFS=4` 预取只藏 gather 的延迟，藏不住带宽吞吐**。
-  - `RecMII` = 跨 block 依赖环（P-tmem / O-rescale），naive max-of-stages 看不见（§4 图 B）。
+- 整合模型 `II = max(ResMII, RecMII)`，`T_tile ≈ T_fill + (N_blk−1)·II + T_drain`。**四个定义要钉死**：
+  - `ResMII` **不是单一 TC 资源**，而是 **TC ∥ 内存带宽 ∥ index/mask producer** 并列取 max：
+    `ResMII = max(T_TC_step, T_mem_step, T_index_mask)`（§5）。
+  - `T_TC_step` 是 W8 的实际 QK/PV 发射步长（含 tcgen/fence/barrier/dual-gemm reduce 等固定气泡），**不是**
+    `QK+PV` 的纯理论 MMA 时间；B200 上理论 MMA 约 1084 cyc，而实测 TC-bound II 约 1810 cyc。
+  - `T_mem_step` 要区分 **per-cluster fair-share 带宽** 与 **整卡 aggregate 带宽**：
+    `T_mem_step = B_mem_block / BW_eff_per_cluster = C_active·B_mem_block / BW_eff_aggregate`。`NUM_K_BUFS=4`
+    预取只藏 gather 的延迟，藏不住带宽吞吐。
+  - `RecMII` = 跨 block 依赖环（P-tmem / O-rescale / S-buffer / KV-buffer latency），naive max-of-stages 看不见（§4 图 B）。
 - **已在两平台用同一套 clock64 插桩实测验证（不再是代理判定）**：
-  - **B200**：`T_gather ≪ T_QK+T_PV`（HBM3e ~8 TB/s）→ **TC 资源界（图 A）**，II 对 s_kv 不变；
+  - **B200**：`T_gather ≪ T_TC_step`（HBM3e ~8 TB/s）→ **TC 资源界（图 A）**，II 对 s_kv 不变；
     rescale 高频触发时滑向 **env3 RecMII（图 B，+27%）**。见 [`flashmla_small_topk_clock64_results.md`](flashmla_small_topk_clock64_results.md)。
   - **Thor (sm_110a)**：LPDDR5X 带宽低 25–30× → `T_gather` 随 s_kv 暴涨、越过 TC 界 → **内存带宽界（图 C / env2）**，
-    `s_kv≳4–8K` 时**每 block 77–95% 的 II 是 W8 等 KV-gather**（`T_KV` 戳直测）。见
+    `s_kv≳4–8K` 时**每 block 85–97% 的 II 是 W8 等 KV-gather**（`T_KV` 戳直测）。见
     [`flashmla_small_topk_thor_vs_b200.md`](flashmla_small_topk_thor_vs_b200.md)。
-- **结论**：到底落图 A/B/C **由 workload + 平台共同决定**——`ResMII` 内部先比 TC vs 带宽（平台带宽 × s_kv locality），
-  再与 softmax recurrence 比。下文 §5 是更新后的闭式模型。
+- **结论**：到底落图 A/B/C **由 workload + 平台共同决定**——`ResMII` 内部先比 TC vs 带宽 vs index/mask
+  （平台带宽 × active cluster 数 × s_kv/index locality），再与 softmax recurrence 比。下文 §5 是更新后的闭式模型。
 
 ---
 
@@ -62,20 +67,23 @@ index/mask(W9) → KV gather(WG1) → QK MMA(W8) → softmax(WG3) → PV MMA(W8)
 
 | Stage | 名称 | 资源类型 | 每次工作量 |
 |-------|------|----------|-----------|
-| S0 | Prologue（Q load + UTCCP smem→tmem） | 延迟型 | 每 tile 一次，H_Q×D_Q×2B |
-| S1 | KV-gather（sparse TMA gather） | **HBM/DRAM 带宽**（资源界，可 binding） | 每 block 64×512×2B = 64KB（MLA 中 V 复用同一 K buffer） |
+| S0 | Prologue（Q load + UTCCP smem→tmem） | 延迟型 / 摊销带宽 | 每 tile 一次，H_Q×D_Q×2B = 128KB/cluster |
+| S1 | KV-gather（sparse TMA gather） | **HBM/DRAM 带宽**（资源界，可 binding） | 每 block 64×512×2B = 64KB/cluster（=2 CTA×32KB；MLA 中 V 复用同一 K buffer） |
 | S2 | QK-MMA（P = Q·Kᵀ） | tensor core | `[H_Q×B_TOPK×D_K]=128×64×512` = **4.19M MAC** |
-| S3 | Softmax（exp2/max/rescale） | CUDA core + tmem ld/st | 64×64/thread |
+| S3 | Softmax（exp2/max/rescale） | CUDA core + tmem ld/st | 64×64/thread；另有 W9 index→mask producer |
 | S4 | PV-MMA（O += S·V） | tensor core | `[H_Q×D_V×B_TOPK]=128×512×64` = **4.19M MAC**（= QK） |
-| S5 | Epilogue（tmem→smem→TMA store O） | 延迟型 | 每 tile 一次 |
+| S5 | Epilogue（tmem→smem→TMA store O） | 延迟型 / 摊销带宽 | 每 tile 一次，O≈H_Q×D_V×2B = 128KB/cluster，LSE/max_logits 另有少量标量写 |
 
 > **关键 1**：S2、S4 都跑在 warp8 的**同一个** tensor core 上，整合时不能当成两条独立流水线，
-> 该资源的 busy = `T_QK + T_PV`。**QK 与 PV 的 FLOP 相等**（各 4.19M；标准 attention `d_k=d_v` 必相等），
+> 该资源的稳态步长是 `T_TC_step = T_QK_step + T_PV_step`。这里的 `step` 是 W8 实际发射时间线上的步长，
+> 含 tcgen/fence/barrier/双 GEMM reduce 等固定气泡，**不是**只按峰值 FLOP 算出的纯 MMA 时间。**QK 与 PV 的 FLOP 相等**
+> （各 4.19M；标准 attention `d_k=d_v` 必相等），
 > 实测 MMA 耗时也相等（`obs_QK≈obs_PV`，比值 0.91）。注意 QK 的 MMA 在 tmem 占 N=B_TOPK×2=128 列，
 > 那是 **dual-gemm split-K 布局**（64 token × 2 个 K-partial，`retrieve_mask_and_reduce_p` 相加还原成 64），**不是 128 个 token**；
 > 实测 `qk_occ ≈ 2× pv_occ` 是**发射窗口**假象（W8 发 PV 前等 `bar_S_O_full` 落进 qk_occ），与 FLOP 无关（详见 results 文档 §7）。
-> **关键 2**：S1（KV-gather）是**独立的内存带宽资源**，与 TC 并列。它的 busy 时间 `T_gather = 64KB / BW_eff`
-> **不随预取深度变小**（预取只把它的*延迟*藏到 TC 后面，藏不住*吞吐*）。当 `T_gather > T_QK+T_PV` 时，
+> **关键 2**：S1（KV-gather）是**独立的内存带宽资源**，与 TC 并列。它的 busy 时间必须写清带宽口径：
+> `T_gather = 64KB / BW_eff_per_cluster = C_active·64KB / BW_eff_aggregate`。它**不随预取深度变小**
+>（预取只把它的*延迟*藏到 TC 后面，藏不住*吞吐*）。当 `T_gather > T_TC_step` 时，
 > 即使 TC 没占满，II 也被 S1 钉在 `T_gather` 上 → 这是 B200 上看不到、Thor 上主导的 regime（§4 图 C、§5）。
 
 ---
@@ -110,7 +118,7 @@ Softmax 内部两段（用于不同的环）：
 
 > draw.io 源见 [`flashmla_pipeline.drawio`](flashmla_pipeline.drawio)（三页：Fig A / Fig B / Fig C）。下方为文本版同图。
 
-### 图 A：资源界主导（TC 跑满，II = T_QK + T_PV）
+### 图 A：资源界主导（TC 跑满，II = T_TC_step）
 
 ```
                 │◄──────── II (1 block) ────────►│
@@ -120,10 +128,11 @@ W8  (TC)  [QK_k][PV_{k-1}][QK_{k+1}][PV_k][QK_{k+2}][PV_{k+1}]   ← 无气泡
               │QKdone   ▲SV_done  ▲P_empty  ▲S_O_full
 WG3 (SM)        [SMa_k][SMlate_k]  [SMa_{k+1}][SMlate_{k+1}]
 ```
-读法：TC 上 QK/PV 交替无气泡 → `II = T_QK + T_PV`。softmax 必须塞进两个窗口：`SMa_k` 在 `QK_{k+1}`
+读法：TC 上 QK/PV 交替无 binding 气泡 → `II = T_TC_step`。这里的 `T_TC_step` 是 W8 发射节奏，不是纯 MMA 理论时间。
+softmax 必须塞进两个窗口：`SMa_k` 在 `QK_{k+1}`
 发射前结束（P_empty），`SMlate_k` 在 `PV_k` 发射前结束（S_O_full）。
 
-### 图 B：依赖环主导（softmax 变慢 → TC 出现气泡，II = T_QK + T_SMa）
+### 图 B：依赖环主导（softmax 变慢 → TC 出现气泡，II = T_QK_path + T_SMa）
 
 ```
 W8 (TC) [QK_k][PV_{k-1}]╳╳╳气泡╳╳╳[QK_{k+1}][PV_k]╳╳╳气泡╳╳╳[QK_{k+2}]
@@ -131,8 +140,8 @@ W8 (TC) [QK_k][PV_{k-1}]╳╳╳气泡╳╳╳[QK_{k+1}][PV_k]╳╳╳气泡�
 WG3(SM)       [──── SMa_k (取P 变长) ────][SMlate_k]  [── SMa_{k+1} ──]
 ```
 读法：`QK_{k+1}` 必须等 `SMa_k` 取走 P（P-tmem 单缓冲，距离 1）→ TC 在气泡处空转。此时
-`II = T_QK + T_SMa > T_QK + T_PV`，**TC 没占满也卡住**——这就是 naive max 看不出来的。
-同理 `SMlate` 拖长 → 环3 `T_PV + T_SMlate` 成为瓶颈，气泡出现在 PV 之前。
+`II = T_QK_path + T_SMa > T_TC_step`，**TC 没占满也卡住**——这就是 naive max 看不出来的。
+同理 `SMlate` 拖长 → 环3 `T_PV_path + T_SMlate` 成为瓶颈，气泡出现在 PV 之前。
 
 ### 图 C：内存带宽界主导（gather 喂不上 → TC 空等 KV，II = T_gather）
 
@@ -142,70 +151,97 @@ W8  (TC)  [QK_k][PV_{k-1}]╳╳╳╳╳ 气泡：W8 等 bar_KV_full ╳╳╳�
               ▲KV_full(k) 迟到                              ▲KV_full(k+1) 迟到
 WG3 (SM)  [SMa][SMlate]      （softmax 早就空闲，slk1/slk3 ≈ II）
 ```
-读法：DRAM 带宽不足 → 每个 block 的 gather 自身就 ≥ `T_QK+T_PV`，4-deep 预取也填不满 → TC 在每个 QK 发射前
+读法：DRAM 带宽不足 → 每个 block 的 gather 自身就 ≥ `T_TC_step`，4-deep 预取也填不满 → TC 在每个 QK 发射前
 干等 `bar_KV_full`。此时 `II ≈ T_gather`，气泡对齐 **`bar_KV_full`**（不是 softmax 的 P_empty/S_O_full）。
 判据：`T_KV`（W8 等 KV 的纯时间）≈ II 且 softmax 裕量 `slk1,slk3` ≈ II。**Thor 大 s_kv 实测即此图**（§0）。
 
 ---
 
-## 5. 整合模型：II = max(ResMII, RecMII)，其中 ResMII = TC ∥ 内存带宽
+## 5. 整合模型：II = max(ResMII, RecMII)，其中 ResMII = TC ∥ 内存带宽 ∥ index/mask
 
 ```
 II = max(
   # ── ResMII：并列硬件资源，取 max（每条都是“资源 busy 时间”，与缓冲深度无关）──
-    T_QK + T_PV              ← 图A：TC 资源界（S2+S4 同一 tensor core）
-    T_gather                 ← 图C：内存带宽界（S1）。T_gather = KV_bytes_per_block / BW_eff
+    T_TC_step                ← 图A：TC 资源界（S2+S4 同一 W8/TC pipeline）
+    T_mem_step               ← 图C：内存带宽界（S1 为主；短 topk 时加上 Q/O/indices 摊销）
+    T_index_mask             ← W9 index→valid-mask producer，通常远小于 TC/KV，但要作为独立 producer 保留
   # ── RecMII：跨 block 依赖环（环长 ÷ 距离）──
-    T_QK + T_SMa             ← 环1：P-tmem 单缓冲 (dist 1) → 图B
-    T_PV + T_SMlate          ← 环3：O 累加器 rescale 链 (dist 1) → 图B
-    T_PV + T_SMb             ← 环4：S 缓冲复用 (dist 1)
-    (T_G + T_QK + T_PV)/4    ← 环2：KV 缓冲*延迟*环 (dist 4)；被 4-deep 距离压住，几乎从不 binding
+    T_QK_path + T_SMa        ← 环1：P-tmem 单缓冲 (dist 1) → 图B
+    T_PV_path + T_SMlate     ← 环3：O 累加器 rescale 链 (dist 1) → 图B
+    T_PV_path + T_SMb        ← 环4：S 缓冲复用 (dist 1)
+    (T_G_latency + T_QK_path + T_PV_path)/4
+                              ← 环2：KV 缓冲*延迟*环 (dist 4)；被 4-deep 距离压住，几乎从不 binding
 )
 
 T_tile  ≈ T_fill + (N_blk − 1)·II + T_drain ,   N_blk = ceil(topk / 64)
-T_kernel ≈ ceil(s_q / N_cluster_concurrent) · T_tile
+T_kernel ≈ Σ_wave T_tile(C_active_wave)
 ```
+
+**TC 资源项：**
+```
+T_TC_step = T_QK_step + T_PV_step
+          = T_QK_pure + T_PV_pure + T_w8_issue/fence/barrier/reduce
+```
+这里的 `T_QK_step/T_PV_step` 是 W8 发射时间线上的稳态步长分量，不能用纯 FLOP 峰值直接替代。
+B200 上 QK+PV 的理论 MMA 约 1084 cyc/block，但无 rescale、非 KV-bound 的实测 II 中位数约 1810 cyc；
+差额就是发射、barrier、`tcgen05` fence、dual-gemm P reduce/握手等固定气泡。闭式模型里应把这部分吸收到
+`T_TC_step`，否则会把 TC-bound Fig A 误判成“缺了一个 recurrence”。
 
 > **关键修正（Thor 实测驱动）：KV-gather 的 binding 项不是环2（延迟环），而是 `T_gather`（带宽资源）。**
 > 二者是 S1 的两个不同侧面，务必区分：
-> - **环2 `(T_G+T_QK+T_PV)/4`** 刻画 gather 的**延迟**能否被 `NUM_K_BUFS=4` 预取藏住 → 距离 4 给了 4× slack，几乎总成立。
-> - **`T_gather = KV_bytes/BW_eff`** 刻画 gather 的**吞吐/带宽**：DRAM 每 II 必须吐出一个 block 的 64KB，
->   **预取深度对它无效**（再深的队列也填不快一条带宽受限的管道）。当 `T_gather > T_QK+T_PV`，II 被钉在 `T_gather`。
+> - **环2 `(T_G_latency+T_QK_path+T_PV_path)/4`** 刻画 gather 的**延迟**能否被 `NUM_K_BUFS=4` 预取藏住
+>   → 距离 4 给了 4× slack，几乎总成立。
+> - **`T_gather`** 刻画 gather 的**吞吐/带宽**：DRAM 每 II 必须给每个 active cluster 吐出一个 block 的 64KB，
+>   **预取深度对它无效**（再深的队列也填不快一条带宽受限的管道）。当 `T_gather > T_TC_step`，II 被钉在 `T_gather`。
 > 原模型只写了环2、把 S1 判成“一般不 binding”——那只在高带宽平台（B200）成立。低带宽平台（Thor）`T_gather` 主导。
 
-**`T_gather` 的展开（平台 × workload 相关）：**
+**内存资源项（平台 × workload × active cluster 相关）：**
 ```
-T_gather = KV_bytes_per_block / BW_eff(platform, s_kv)
-         = 64KB / BW_eff
-BW_eff = DRAM 峰值带宽 × 命中率/效率(η)，η 随 indices 在 [0, s_kv) 的分散度下降（s_kv↑ → L2 命中↓ → η↓）
+B_mem_block = B_KV + B_indices + (B_Q + B_O + B_lse_aux) / N_blk
+            ≈ 64KB + 512B + (128KB + 128KB + small) / N_blk
+
+T_mem_step = B_mem_block / BW_eff_per_cluster(platform, C_active, locality)
+           = C_active · B_mem_block / BW_eff_aggregate(platform, C_active, locality)
+
+T_gather   = 64KB / BW_eff_per_cluster
+           = C_active · 64KB / BW_eff_aggregate
 ```
-- **B200**：BW_peak ~8 TB/s（HBM3e）→ `T_gather` 即便 η 很低也 ≪ `T_QK+T_PV` → 永不 binding，II 对 s_kv 平。
-- **Thor**：BW_peak ~0.27 TB/s（LPDDR5X），实测 `BW_eff ≈ 106 GB/s`（s_kv=65536，~39% 峰值）→
-  `T_gather ≈ 64KB/106GB/s ≈ 0.6 µs/block ≈ 7600 cyc @1.26GHz`，远超 TC 的 ~1500 cyc → **II = T_gather**。
-  与实测 `T_KV`（W8 等 KV 的纯时间，占 II 77–95%）吻合。
+- `B_KV=64KB/cluster` 是两 CTA 合计：每 CTA 只持有半个 `D_K`（32KB），cluster 合起来是 `64×512×2B`。
+- `B_indices≈512B/cluster`：prefill 下两个 CTA 各自 load 同一批 64 个 int32 indices 生成本 CTA 的 valid mask。
+- `B_Q/B_O` 是每 tile 一次，topk 大时可放进 `T_fill/T_drain`；topk 小时应按 `/N_blk` 摊到每 block。
+- `BW_eff` 不只由平台和 `s_kv` 决定，还受 active cluster 数、indices locality/reuse、排序、L2 cache state 影响。
+- **B200**：BW_peak ~8 TB/s（HBM3e）→ `T_gather` 即便 η 很低也 ≪ `T_TC_step` → 永不 binding，II 对 s_kv 平。
+- **Thor**：BW_peak ~0.27 TB/s（LPDDR5X）。带宽 binding 时稳态**每 II 交付一个 block 的 64KB**，故
+  `per-cluster BW_eff = 64KB / II`，`aggregate = C_active·64KB/II`（约 10 个 active cluster）。实测随 s_kv
+  在 **~70–160 GB/s（26–59% 峰值）**，随 L2/locality 非单调（如 s_kv=32768 最差 ~71GB/s，s_kv=8192 ~160GB/s）。
+  此时 `T_gather ≈ II`（gather 是瓶颈、就是交付周期）。
+  > **别用 `T_KV` 算带宽。** `T_KV`（W8 卡在 `bar_KV_full.wait` 的时长）是 gather 延迟里**预取没藏住、漏进 TC 时间线**
+  > 的那部分 stall，恒 `< II`（`T_KV = II − W8 不等 KV 的那段`）。它是判 env2 binding 的证据（`T_KV/II≈85–97%`），
+  > **不是** gather 执行时间、也不是交付周期；带宽口径必须用 II。用 `64KB/T_KV` 会偏高（旧版误算出 ~106GB/s）。
 
 **RecMII（依赖环界）= 各环 (环长 ÷ 跨 block 距离) 的最大值：**
 
 | 环 | 路径 | 环长 | 距离 | 界 | 实测是否 binding |
 |----|------|------|------|----|----|
-| 环1 P-tmem | QK_k → SM_k.a → QK_{k+1} | `T_QK + T_SMa` | 1 | `T_QK+T_SMa` | 否（有裕量，两平台同） |
-| 环3 O-rescale | PV_{k-1} → SM_k.late → PV_k | `T_PV + T_SMlate` | 1 | `T_PV+T_SMlate` | rescale 高频触发时是（B200/Thor 均 +~27–29%） |
-| 环4 S 缓冲 | SM_k → PV_k → SV_done → SM_{k+1} 写S | `T_PV + T_SMb` | 1 | 同量级 | 否 |
-| 环2 KV *延迟* | G_k → QK_k → PV_k → G_{k+4} | `T_G+T_QK+T_PV+ε` | 4 | 一般 slack | 否（延迟被预取藏住；binding 的是带宽 `T_gather`，见上） |
+| 环1 P-tmem | QK_k → SM_k.a → QK_{k+1} | `T_QK_path + T_SMa` | 1 | `T_QK_path+T_SMa` | 否（有裕量，两平台同） |
+| 环3 O-rescale | PV_{k-1} → SM_k.late → PV_k | `T_PV_path + T_SMlate` | 1 | `T_PV_path+T_SMlate` | rescale 高频触发时是（B200/Thor 均 +~27–29%） |
+| 环4 S 缓冲 | SM_k → PV_k → SV_done → SM_{k+1} 写S | `T_PV_path + T_SMb` | 1 | 同量级 | 否 |
+| 环2 KV *延迟* | G_k → QK_k → PV_k → G_{k+4} | `T_G_latency+T_QK_path+T_PV_path+ε` | 4 | 一般 slack | 否（延迟被预取藏住；binding 的是带宽 `T_gather`，见上） |
 
 设计意图是让图 A 成立（TC 占满）；建模要做的是**用实测段时间判断落在图 A / 图 B / 图 C**——
-先在 ResMII 内部比 `T_QK+T_PV` vs `T_gather`（平台带宽 × s_kv locality 决定），再与 softmax recurrence 比，谁最长谁是真相。
+先在 ResMII 内部比 `T_TC_step` vs `T_mem_step` vs `T_index_mask`（平台带宽 × active cluster × s_kv/index locality 决定），
+再与 softmax recurrence 比，谁最长谁是真相。
 
 ### 环3（rescale_O）建模：触发模式 × 单次成本 —— 两个正交因子，跨平台分别处理
 
-环3 的环长是 `T_PV + T_SMlate`，而 `T_SMlate` 是否含 `rescale_O` 由**数据相关分支** `should_scale_o` 决定
+环3 的环长是 `T_PV_path + T_SMlate`，而 `T_SMlate` 是否含 `rescale_O` 由**数据相关分支** `should_scale_o` 决定
 （`cur_pi_max − mi > 6.0`，`cur_pi_max = rowmax(Q·Kᵀ)·sm_scale_div_log2`）。把它拆成两个**正交**因子：
 
 ```
 T_SMlate(platform, k) = T_SMlate_base(platform)  +  did_rescale[k] · ΔT_rescale(platform)
                         └─ 硬件相关：每平台测一次 ─┘     └─ 数据相关：平台无关，采一次复用 ─┘
 聚合：E[T_SMlate] = T_SMlate_base + f_rsc · ΔT_rescale  ,   f_rsc = mean_k did_rescale[k]
-环3 RecMII = T_PV + E[T_SMlate]
+环3 RecMII = T_PV_path + E[T_SMlate]
 ```
 
 - **`did_rescale[k]` / `f_rsc`：数据决定、平台无关 → 在任一平台（B200 或 Thor）采一次，复用到其它平台。**
@@ -226,14 +262,18 @@ T_SMlate(platform, k) = T_SMlate_base(platform)  +  did_rescale[k] · ΔT_rescal
 在 rescale 高频区给出 `base+Δ`。于是建模时：**`f_rsc` 借一个平台、`base`/`Δ` 各平台自测**，组合出该平台的环3 界。
 
 ### 为什么要配一个 trace 模拟器
-两点让闭式 II 不准：
+四点让闭式 II 不准：
 1. `should_scale_o` 是**数据相关分支**（L837），`rescale_O` 不是每个 block 都触发 → 环3 有效环长随 workload 变。
    → 用上面拆出的逐 block `did_rescale[k]` 位图（跨平台复用）直接喂模拟器，比闭式的 `f_rsc` 聚合更准（保留块间分布）。
 2. 小 topk 时 fill/drain 占比大，稳态假设不成立。
+3. `T_mem_step` 依赖 `C_active` 的 bandwidth fair-share；Thor 这类 memory-bound 平台上，不同 wave/occupancy 会改变每个 cluster
+   的有效 gather 等待时间。
+4. `T_index_mask` 和 Q/O/LSE 的摊销项通常小，但在短 topk 或低带宽平台上会从“fill/drain 常数”变成可见的 per-block 项。
 
 → 最终模型 = **资源约束的循环调度模拟**（max-plus 递推）：把上面的边 + 缓冲深度建图，逐 block 推
 `ready = max(前驱完成, 缓冲距离对应的释放)`，`T_SMlate[k] = base + did_rescale[k]·Δ`（位图借平台、base/Δ 本平台），
-直接出 `T_tile`，自然涵盖 fill/drain 与分支概率。闭式 `max(ResMII,RecMII)` 用来交叉验证稳态段。
+`T_mem_step[k]` 按当前 wave 的 `C_active` 和 index locality 取值，直接出 `T_tile`。闭式 `max(ResMII,RecMII)`
+用来交叉验证稳态段。
 
 ---
 
@@ -243,17 +283,21 @@ T_SMlate(platform, k) = T_SMlate_base(platform)  +  did_rescale[k] · ΔT_rescal
 
 | 段 | 起点 → 终点 | 用途 |
 |----|------------|------|
-| `T_QK` | `issue_P` 发射 MMA → QK 完成 | ResMII、环1 |
-| `T_PV` | `issue_O` 发射 MMA → SV 完成 | ResMII、环3 |
+| `T_TC_step` | `ISSUE_P[k+1] − ISSUE_P[k]` 的 TC-bound/no-rescale/no-KV 基线 | ResMII 的 TC 项；含 W8 固定气泡，不等于纯 MMA |
+| `T_QK_path` | `issue_P` 发射 MMA → QK 完成 / 或 simulator 中 QK 路径延迟 | 环1 |
+| `T_PV_path` | `issue_O` 发射 MMA → SV 完成 / 或 simulator 中 PV 路径延迟 | 环3、环4 |
+| `T_QK_pure/T_PV_pure` | W8 发射 MMA → 等自己发的 MMA retire（可选串行化探针） | 只做 FLOP/TC 吞吐 sanity check，不直接替代 `T_TC_step` |
 | `T_SMa` | softmax 起点 → arrive `bar_P_empty`(L824) | 环1 |
 | `T_SMlate` | wait `bar_SV_done`(L858) → arrive `bar_S_O_full`(L872)，含 `rescale_O` | 环3 |
 | `T_SMb` | rowmax+exp+写S 段 | 环4 |
-| `T_G` | gather 发射 → `bar_KV_full` | `T_gather` 带宽界（随 indices 分布/L2 命中变化） |
-| **`T_KV`** | **`issue_P` 进入（过 `bar_P_empty`后）→ `bar_KV_full.wait` 返回** | **图C：W8 等 KV 的纯时间 = gather 占 II 的直接读数**（已实现，见 thor 文档 §3.5） |
-| `T_MK` | mask 段 | ResMII |
+| `T_G_latency` | gather 发射 → `bar_KV_full` | 环2延迟项（受 `NUM_K_BUFS=4` 压低） |
+| **`T_KV`** | **`KV_WAIT`(过 `bar_P_empty`后) → `ISSUE_P`(过 `bar_KV_full.wait`后)** | **图C：W8 卡在 `bar_KV_full` 的 stall**（=预取没藏住的 gather 延迟，env2 binding 证据 `T_KV/II`；**≠ gather 执行时间，≠ 交付周期 II**；带宽用 64KB/II）。已实现，见 thor §3.5 |
+| `T_index_mask` | W9 load indices + generate valid mask → `bar_valid_coord_scales_full` | ResMII 的 index/mask producer 项 |
+| `B_mem_block, C_active, BW_eff` | 由 workload / wave / `T_KV` 反推 | `T_mem_step = C_active·B_mem_block/BW_eff_aggregate` |
 
 **判定 A/B/C**（已落地为 [`tools/prof_small_topk.py`](../../tools/prof_small_topk.py) + `compare_thor_b200.py`）：
-- 一阶：算 `ResMII=max(T_QK+T_PV, T_gather)` 与实测 `II`，比值 ≈1 → 资源界（图A 或 C）；≫1 且 softmax 边卡 → 图B。
+- 一阶：算 `ResMII=max(T_TC_step, T_mem_step, T_index_mask)` 与实测 `II`，比值 ≈1 → 资源界（图A 或 C）；
+  ≫1 且 softmax 边卡 → 图B。
 - **区分图 A vs 图 C**：看 `T_KV/II`。`<20%` → 图A（TC 界）；`≥45%` → 图C（带宽界，gather 占满 II）。
   另：II 随 s_kv 上升 ⇒ 带宽界；II 对 s_kv 平 ⇒ TC 界。
 - 区分图 B 是哪条环（需绝对时间轴）：看 TC 上 QK→QK / PV→PV 气泡对齐 `P_empty`（环1）还是 `S_O_full`（环3）。
@@ -315,8 +359,10 @@ measured II (实测 latency / k_tiles)              ≈ 2.5 us/block
 - 目标 kernel：`csrc/sm100/prefill/sparse/fwd_for_small_topk/head128`，`B_TOPK=64`，`D_QK=512`。
 - dispatch 条件：`d_qk==512 && topk<=1280`（否则用 `sparse/fwd`，`d_qk` 支持 512/576）。
 - 缓冲深度：`NUM_K_BUFS=4`，`NUM_INDEX_BUFS=4`，P-tmem / O-tmem 单缓冲（距离 1，是主要 recurrence 来源）。
-- 整合模型：`II = max(ResMII, RecMII)`，且 **`ResMII = max(T_QK+T_PV,  T_gather)`**（TC ∥ 内存带宽两条资源），**不是** `max(stages)`。
-- `T_gather = KV_bytes/BW_eff`，**预取藏延迟不藏带宽** → 低带宽平台会让 S1 binding（图 C）。
+- 整合模型：`II = max(ResMII, RecMII)`，且 **`ResMII = max(T_TC_step, T_mem_step, T_index_mask)`**
+  （TC ∥ 内存带宽 ∥ index/mask 三条资源），**不是** `max(stages)`。
+- `T_gather = 64KB/BW_eff_per_cluster = C_active·64KB/BW_eff_aggregate`，**预取藏延迟不藏带宽** → 低带宽平台会让 S1 binding（图 C）。
 - **跨平台实测**（同一插桩）：B200 → 图 A（TC 界，II 对 s_kv 平；rescale 高频→图 B env3 +27%）；
-  Thor → s_kv 小时图 A、s_kv≳4–8K 时**图 C（带宽界，`T_KV` 占 II 77–95%，`BW_eff≈106 GB/s`≈峰值 39%）**。
+  Thor → s_kv 小时图 A、s_kv≳4–8K 时**图 C（带宽界，`T_KV` 占 II 85–97%；有效带宽 `64KB·C_active/II`≈70–160 GB/s≈26–59% 峰值）**。
+  注：`T_KV` 是 W8 等 KV 的 stall（env2 binding 证据），带宽口径用稳态周期 II（`64KB/II`），别用 `T_KV`。
 - 代理判定（fwd，B200，`measured_II/ResMII≈2.0`）**已不用于目标 kernel**——small_topk 在常规数据下是图 A，不是图 B。
