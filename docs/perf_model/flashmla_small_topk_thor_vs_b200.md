@@ -158,9 +158,11 @@ P_empty 等待隔离开，同 W8 时钟域）。Thor sweep（topk=1024）：
 看起来 PV 慢一倍——纯属相位假象。
 
 加一个**同-warp** 探针（flag `FLASHMLA_PROF_MMA_LAT`，[`tools/prof_mma_latency.py`](../../tools/prof_mma_latency.py)）：
-W8 发射 MMA 后，用一个 W8 私有的 `tcgen05.commit` 屏障等**自己发的那条 MMA** retire，记录
-`clock64(retire) − clock64(issue)`。这会串行化采样 cluster 的 TC（所以该 build 的 II/qk_occ/T_KV 无意义），
-但隔离出纯 MMA 延迟：
+W8 发射 MMA 后，等**自己发的那条 MMA** retire 再记录 `clock64(retire) − clock64(issue)`。等待复用 kernel 现成的
+`bar_QK_done`/`bar_SV_done`——QK/PV MMA 本就 arrive 在它们上、softmax 也在等；W8 用同 parity 一起等即可
+（`issue_P` 的 `bar_phase` 对 `bar_QK_done`；`issue_O` 的 `bar_phase=(cnt-1)&1` 恰等于 softmax 的
+`bar_SV_done.wait(bar_phase^1)`），等待不消耗 arrive，故不打乱屏障记账。这会串行化采样 cluster 的 TC
+（所以该 build 的 II/qk_occ/T_KV 无意义），但隔离出纯 MMA 延迟：
 
 ```
   s_q    s_kv | T_QK_pure  T_PV_pure | QK/PV
@@ -176,13 +178,10 @@ W8 发射 MMA 后，用一个 W8 私有的 `tcgen05.commit` 屏障等**自己发
 `N×K` 都 = 32768）。这把 §3.1 的「`obs_QK≈obs_PV` 软证据」升级为同-warp 直测的硬证据，也彻底解释了
 `obs`/`qk_occ` 的 QK:PV≈2 都是发射/相位假象、与算力无关。
 
-> **两种屏障实现等价（已交叉验证）。** 上面用的是 W8 私有屏障（额外一次 `tcgen05.commit` 让 MMA retire
-> 也通知一个 W8 独占的屏障）。另有一个等价实现（`FLASHMLA_PROF_MMA_LAT_REUSE`）直接**复用 kernel 现成的
-> `bar_QK_done`/`bar_SV_done`**——QK/PV MMA 本就 arrive 在它们上、softmax 也在等；W8 用同 parity 一起等即可
-> （`issue_P` 的 `bar_phase` 对 `bar_QK_done`；`issue_O` 的 `bar_phase=(cnt-1)&1` 恰等于 softmax 的
-> `bar_SV_done.wait(bar_phase^1)`），等待不消耗 arrive，故不打乱屏障记账。两者实测同一网格中位数
-> **823/824（私有）vs 816/825（复用）cyc，差 ~1%（噪声级，私有版多发的 commit 落进窗口）**，结论一致。
-> 复用版更简洁（省一对 smem 屏障 + 每 block 一条 commit）；私有版与 kernel barrier choreography 解耦、更鲁棒/可移植。
+> **实现选择：复用现成屏障。** 早期曾用 W8 私有屏障（额外一次 `tcgen05.commit` 让 MMA retire 通知一个
+> W8 独占屏障）做交叉验证——同一网格中位数 **823/824（私有）vs 816/825（复用）cyc，差 ~1%（噪声级）**，结论一致。
+> 既然等价，现仅保留复用版（省一对 smem 屏障 + 每 block 一条 commit，更简洁）。代价是 parity 要与 kernel 内部
+> barrier 选址精确对齐（已对齐，见上）。
 
 ---
 
