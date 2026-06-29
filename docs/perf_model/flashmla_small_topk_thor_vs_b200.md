@@ -176,6 +176,14 @@ W8 发射 MMA 后，用一个 W8 私有的 `tcgen05.commit` 屏障等**自己发
 `N×K` 都 = 32768）。这把 §3.1 的「`obs_QK≈obs_PV` 软证据」升级为同-warp 直测的硬证据，也彻底解释了
 `obs`/`qk_occ` 的 QK:PV≈2 都是发射/相位假象、与算力无关。
 
+> **两种屏障实现等价（已交叉验证）。** 上面用的是 W8 私有屏障（额外一次 `tcgen05.commit` 让 MMA retire
+> 也通知一个 W8 独占的屏障）。另有一个等价实现（`FLASHMLA_PROF_MMA_LAT_REUSE`）直接**复用 kernel 现成的
+> `bar_QK_done`/`bar_SV_done`**——QK/PV MMA 本就 arrive 在它们上、softmax 也在等；W8 用同 parity 一起等即可
+> （`issue_P` 的 `bar_phase` 对 `bar_QK_done`；`issue_O` 的 `bar_phase=(cnt-1)&1` 恰等于 softmax 的
+> `bar_SV_done.wait(bar_phase^1)`），等待不消耗 arrive，故不打乱屏障记账。两者实测同一网格中位数
+> **823/824（私有）vs 816/825（复用）cyc，差 ~1%（噪声级，私有版多发的 commit 落进窗口）**，结论一致。
+> 复用版更简洁（省一对 smem 屏障 + 每 block 一条 commit）；私有版与 kernel barrier choreography 解耦、更鲁棒/可移植。
+
 ---
 
 ## 4. rescale_O 探针：env3 行为两平台一致
