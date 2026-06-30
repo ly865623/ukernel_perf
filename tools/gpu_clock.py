@@ -102,6 +102,17 @@ def lock_state():
     return pinned, f"clocks.current.sm={cur}"
 
 
+def provenance():
+    """Lock provenance to stamp into a profiler json (records the clock state the data
+    was collected at, so downstream consumers/models can verify/use it)."""
+    try:
+        pinned, detail = lock_state()
+        return {"platform_cc_major": compute_cap_major(), "target_mhz": target_mhz(),
+                "current_mhz": current_mhz(), "locked": bool(pinned), "detail": detail}
+    except Exception as e:                      # never let provenance break a run
+        return {"error": str(e)}
+
+
 # ---- enforcement (the hard constraint) ----
 def require_locked(context=""):
     tgt = target_mhz()

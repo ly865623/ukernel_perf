@@ -260,6 +260,7 @@ def main():
         {"unit": "clock64_cycles",
          "b200_bf16_flop_per_cyc_per_sm": B200_BF16_FLOP_PER_CYC_PER_SM,
          "qk_theo_cyc": QK_THEO_CYC, "pv_theo_cyc": PV_THEO_CYC, "tc_theo_cyc": TC_THEO_CYC,
+         "gpu_clock": gpu_clock.provenance(),   # clock-lock provenance for downstream verify
          "topk": args.topk, "rows": rows}, indent=2))
     print(f"\nwrote {args.out}")
 
