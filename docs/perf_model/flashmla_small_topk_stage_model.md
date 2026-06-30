@@ -228,6 +228,22 @@ T_gather   = 64KB / BW_eff_per_cluster
 | 环4 S 缓冲 | SM_k → PV_k → SV_done → SM_{k+1} 写S | `T_PV_path + T_SMb` | 1 | 同量级 | 否 |
 | 环2 KV *延迟* | G_k → QK_k → PV_k → G_{k+4} | `T_G_latency+T_QK_path+T_PV_path+ε` | 4 | 一般 slack | 否（延迟被预取藏住；binding 的是带宽 `T_gather`，见上） |
 
+> **为什么环2 是 `(T_G_latency+T_QK_path+T_PV_path)/4`？** 这是循环调度里 recurrence 的通用式
+> **`MII(环) = 环路延迟 ÷ 环路迭代距离`**。环2 是 KV 物理缓冲「占用→释放→复用」的回路：
+> `G_k → QK_k → PV_k →`（PV_k 用完 V → `bar_KV_empty` 释放该槽）`→ G_{k+4}`。
+> - **环路延迟** = 绕一圈链长 = `T_G_latency + T_QK_path + T_PV_path`（前向三条边都同一个 k）。
+> - **迭代距离 = 4** = `NUM_K_BUFS`：只有「释放给 `G_{k+4}`」这条回边跨 block，且因为缓冲是 4 深 ring、
+>   block k 的槽要 4 个 block 后才轮到 `G_{k+4}` 复用 → 这条回边的迭代距离 = 4（前向边距离 0）。
+>
+> 约束即 `start(G_{k+4}) ≥ end(PV_k)` → 每 4 个 block，PV 完成时间至少前进一个链长 → 摊到每 block = `链长/4`。
+> **物理直觉**：4 个 KV 缓冲让连续 4 个 block 的 `gather→QK→PV` 链同时在飞（流水重叠），链长被摊到 4 个 block 上。
+> 若只有 1 缓冲（距离 1）则零重叠、`II = T_G+T_QK+T_PV`；4 缓冲 → `/4`，压得很小，所以这条环**几乎从不 binding**。
+>
+> ⚠️ **`/4` 只对*延迟*有效，对*带宽*无效。** 这条环刻画 gather 的*往返延迟*能否被 4-deep 预取藏住（藏得住）；
+> 但再多缓冲也不会让 DRAM 吐字节更快。真正在 Thor 上 binding 的是**带宽吞吐项** `T_gather = 64KB/BW_eff_per_cluster`
+> （每 II 必须交付 64KB，预取藏不住吞吐），不是这条延迟环——所以二者在模型里分开列（§上方 ResMII 的 `T_mem_step`）。
+> 同理环1/环3/环4 距离=1（P-tmem / O-tmem / S 单缓冲），分母是 1，所以它们才是常 binding 的那几条。
+
 设计意图是让图 A 成立（TC 占满）；建模要做的是**用实测段时间判断落在图 A / 图 B / 图 C**——
 先在 ResMII 内部比 `T_TC_step` vs `T_mem_step` vs `T_index_mask`（平台带宽 × active cluster × s_kv/index locality 决定），
 再与 softmax recurrence 比，谁最长谁是真相。
