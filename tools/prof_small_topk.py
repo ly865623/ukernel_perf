@@ -52,7 +52,7 @@ import gpu_clock  # noqa: E402  (hard clock-lock constraint)
 (ISSUE_P, ISSUE_O, QK_DONE, P_EMPTY, SV_DONE, S_O_FULL, DID_RESCALE, KV_WAIT,
  P_ENTER, QK_ISSUED, O_ENTER, PV_ISSUED,
  QK_WAIT_ENTER, SV_WAIT_ENTER,   # 8-13: FLASHMLA_PROF_DEEP
- QK_SELF, PV_SELF) = range(16)   # 14-15: FLASHMLA_PROF_MMA_LAT (true MMA latency on W8)
+ QK_SELF, PV_SELF) = range(16)   # 14-15: FLASHMLA_PROF_MMA_LAT (W8-observed MMA completion, suspending wait)
 
 # --- B200 tensor-core theory, for sustained TC MFU ---
 # Kernel config: H_Q=128, B_TOPK=64, D_K=512, D_V=512; cluster = 2 CTA = 2 SM.
@@ -94,7 +94,7 @@ def _sub(a, b):
 
 
 def analyze(buf, nblk, trim=2):
-    """buf: int64 tensor [PROF_MAX_ITERS, 7]. Returns per-block series + aggregates.
+    """buf: int64 tensor [PROF_MAX_ITERS, PROF_NUM_SLOTS=16]. Returns per-block series + aggregates.
 
     Trustworthy signals (same warp, same SM clock):
       II[k]      = ISSUE_P[k+1] - ISSUE_P[k]              (W8 QK->QK cadence; the II)
@@ -121,7 +121,7 @@ def analyze(buf, nblk, trim=2):
     obs_QK, obs_PV, T_KV = [], [], []
     env1_wait, QK_issue, env3_wait, PV_issue = [], [], [], []   # deep slots
     qk_wait, sv_wait = [], []   # softmax block-time on each MMA-completion barrier (validation)
-    L_qk, L_pv = [], []         # true single-MMA latency on W8 (FLASHMLA_PROF_MMA_LAT)
+    L_qk, L_pv = [], []         # W8-observed MMA-completion latency (FLASHMLA_PROF_MMA_LAT, suspending wait)
     for k in range(n):
         II.append(_sub(col(ISSUE_P, k + 1), col(ISSUE_P, k)))
         qk_occ.append(_sub(col(ISSUE_O, k - 1), col(ISSUE_P, k)))
@@ -145,7 +145,9 @@ def analyze(buf, nblk, trim=2):
         # validation: how long softmax was blocked on each MMA-completion barrier.
         qk_wait.append(_sub(col(QK_DONE, k), col(QK_WAIT_ENTER, k)))   # >0 => QK_DONE is completion-limited
         sv_wait.append(_sub(col(SV_DONE, k), col(SV_WAIT_ENTER, k)))   # >0 => SV_DONE is completion-limited
-        # FLASHMLA_PROF_MMA_LAT: true single-MMA latency on the issuing warp (no cross-warp delta)
+        # FLASHMLA_PROF_MMA_LAT: MMA-completion latency observed ON the issuing warp W8 via a
+        # suspending wait on the same done-barrier (incl. W8's suspend->wakeup). Same-warp, so
+        # obs_QK - L_qk ~= the cross-warp observation delta (vs softmax's WG3 wait).
         L_qk.append(_sub(col(QK_SELF, k), col(ISSUE_P, k)))
         L_pv.append(_sub(col(PV_SELF, k), col(ISSUE_O, k)))
 
@@ -184,7 +186,7 @@ def analyze(buf, nblk, trim=2):
         # Validation: softmax block-time on the MMA-completion barriers (>0 => completion-limited).
         "qk_wait": median(qk_wait[sl]),
         "sv_wait": median(sv_wait[sl]),
-        # True single-MMA latency on the issuing warp W8 (FLASHMLA_PROF_MMA_LAT).
+        # W8-observed MMA-completion latency via suspending wait (FLASHMLA_PROF_MMA_LAT).
         "L_qk": median(L_qk[sl]),
         "L_pv": median(L_pv[sl]),
     }
@@ -318,7 +320,8 @@ def main():
                   f"{'sv_wait':>8} {'obs_PV':>7} |{extra} verdict")
             print(vh); print("-" * len(vh))
             if has_self:
-                print("#   L_qk*/L_pv* = TRUE single-MMA latency on W8 (FLASHMLA_PROF_MMA_LAT, no cross-warp delta).")
+                print("#   L_qk*/L_pv* = MMA completion observed ON W8 via suspending wait (FLASHMLA_PROF_MMA_LAT);")
+                print("#               same-warp, so obs_QK - L_qk ~= the cross-warp observation delta.")
             for rec in rows:
                 a = rec["agg_cycles"]
                 qw, sw = a.get("qk_wait"), a.get("sv_wait")
