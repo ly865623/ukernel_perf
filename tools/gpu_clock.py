@@ -135,6 +135,13 @@ def require_locked(context=""):
 
 
 # ---- locking (needs root) ----
+import json as _json
+# Where lock() saves the PRE-lock Thor devfreq state so unlock() restores it faithfully
+# (the default max_freq is nvpmodel-mode-dependent, e.g. 1386 MHz @ 120W, NOT the freq
+# table's top of 1575 MHz -- so we must restore the saved value, not the table extreme).
+_THOR_STATE = "/var/tmp/ukernel_gpu_clock_state.json"
+
+
 def _require_root():
     if os.geteuid() != 0:
         sys.exit("[gpu_clock] lock/unlock need root: rerun with sudo.")
@@ -150,6 +157,14 @@ def lock():
     tgt = target_mhz()
     if is_thor():
         hz = tgt * 1_000_000
+        # Save the pre-lock state once (don't clobber it if we're already locked / re-locking).
+        if not os.path.exists(_THOR_STATE):
+            prior = {"governor": open(f"{THOR_DEVFREQ}/governor").read().strip(),
+                     "min_freq": _read_int(f"{THOR_DEVFREQ}/min_freq"),
+                     "max_freq": _read_int(f"{THOR_DEVFREQ}/max_freq")}
+            with open(_THOR_STATE, "w") as f:
+                _json.dump(prior, f)
+            print(f"[gpu_clock] saved pre-lock state -> {_THOR_STATE}: {prior}")
         # set max first if lowering (avoid min>max transient), then min, governor=performance.
         _write(f"{THOR_DEVFREQ}/max_freq", hz)
         _write(f"{THOR_DEVFREQ}/min_freq", hz)
@@ -166,15 +181,26 @@ def lock():
 def unlock():
     _require_root()
     if is_thor():
-        fr = f"{THOR_DEVFREQ}/available_frequencies"
-        freqs = sorted(int(x) for x in open(fr).read().split()) if os.path.exists(fr) else []
-        lo, hi = (freqs[0], freqs[-1]) if freqs else (None, None)
-        _write(f"{THOR_DEVFREQ}/governor", THOR_DEFAULT_GOV)
-        if lo and hi:
-            _write(f"{THOR_DEVFREQ}/min_freq", lo)
-            _write(f"{THOR_DEVFREQ}/max_freq", hi)
-        print(f"[gpu_clock] unlocked: governor={THOR_DEFAULT_GOV}, range restored "
-              f"[{lo}, {hi}] Hz")
+        if os.path.exists(_THOR_STATE):
+            with open(_THOR_STATE) as f:
+                s = _json.load(f)
+            # widen max first (so min can rise/fall freely), then min, then governor.
+            _write(f"{THOR_DEVFREQ}/max_freq", s["max_freq"])
+            _write(f"{THOR_DEVFREQ}/min_freq", s["min_freq"])
+            _write(f"{THOR_DEVFREQ}/governor", s["governor"])
+            os.remove(_THOR_STATE)
+            print(f"[gpu_clock] unlocked: restored saved state {s}")
+        else:
+            # No saved state (locked in a prior process that lost the file). Restore the
+            # dynamic governor + lowest min; leave max as-is and warn (original cap unknown).
+            fr = f"{THOR_DEVFREQ}/available_frequencies"
+            lo = min(int(x) for x in open(fr).read().split()) if os.path.exists(fr) else None
+            _write(f"{THOR_DEVFREQ}/governor", THOR_DEFAULT_GOV)
+            if lo:
+                _write(f"{THOR_DEVFREQ}/min_freq", lo)
+            print(f"[gpu_clock] unlocked: governor={THOR_DEFAULT_GOV}, min={lo}; "
+                  f"\033[33mno saved state -- max_freq left at {_read_int(f'{THOR_DEVFREQ}/max_freq')} "
+                  f"(re-apply your nvpmodel mode to restore the default cap).\033[0m")
     else:
         _run(["nvidia-smi", "-rgc"])
         print("[gpu_clock] unlocked: nvidia-smi -rgc")
