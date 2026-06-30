@@ -36,7 +36,7 @@ TC_FLOP_PER_SM = QK_FLOP_PER_SM + PV_FLOP_PER_SM   # total MMA per block (for su
 # Measured clock64 frequencies (GHz). Thor: spin-loop calibration (this repo).
 # B200: rated boost used in the B200 results doc. Used only for the optional
 # wall-clock columns; the cycle comparison itself needs neither.
-CLK = {"b200": 1.85, "thor": 1.26}
+CLK = {"b200": 1.85, "thor": 1.197}   # Thor locked at 1197 MHz (gpu_clock.py); B200 boost-era
 
 
 def load(path):
