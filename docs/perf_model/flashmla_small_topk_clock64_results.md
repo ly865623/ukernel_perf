@@ -225,8 +225,15 @@ QK 与 PV 的 FLOP **相等**（标准 attention，`d_k = d_v` ⇒ 必相等）�
 cd 3rdparty/FlashMLA && git submodule update --init csrc/cutlass
 CUDA_HOME=/usr/local/cuda-13.3 FLASHMLA_PROF_SMALL_TOPK=1 FLASH_MLA_DISABLE_SM90=1 NVCC_THREADS=32 \
   ../../.venv/bin/python setup.py build_ext --inplace
-# 3) 扫 21 个 workload（输出全为 clock64 周期 + MFU）
-cd ../.. && .venv/bin/python tools/prof_small_topk.py
-# 4) rescale_O 探针（§5.5，Fig A→B 翻转）
+# 3) 锁频（硬约束）：B200→1200MHz。未锁则 prof 脚本 abort。
+cd ../.. && sudo .venv/bin/python tools/gpu_clock.py lock
+.venv/bin/python tools/gpu_clock.py status        # 确认 locked=True
+# 4) 扫 21 个 workload（输出全为 clock64 周期 + MFU）
+.venv/bin/python tools/prof_small_topk.py
+# 5) rescale_O 探针（§5.5，Fig A→B 翻转）
 .venv/bin/python tools/prof_rescale_probe.py
+# 跑完恢复：sudo .venv/bin/python tools/gpu_clock.py unlock
 ```
+> **锁频策略（硬约束）**：见 [`tools/gpu_clock.py`](../../tools/gpu_clock.py)——B200→1200MHz、Thor→1197MHz，
+> 所有 prof/benchmark 脚本启动即 `require_locked()`，未锁 abort。上表数据为锁频策略之前用 boost clock 所测；
+> cycle 域结论（II/MFU 比值）与时钟无关、稳健。

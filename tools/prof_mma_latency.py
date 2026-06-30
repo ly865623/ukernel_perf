@@ -35,6 +35,7 @@ import torch  # noqa: E402
 import flash_mla  # noqa: E402
 import flash_mla.cuda as fmc  # noqa: E402
 import lib  # noqa: E402
+import gpu_clock  # noqa: E402  (hard clock-lock constraint)
 
 # Slot indices (keep in sync with prof_host.h). 8/9 are DURATIONS, written only when
 # the kernel was built with FLASHMLA_PROF_MMA_LAT.
@@ -63,6 +64,8 @@ def main():
     torch.set_default_dtype(torch.bfloat16)
     torch.set_default_device("cuda:0")
     torch.cuda.set_device(0)
+
+    gpu_clock.require_locked("prof_mma_latency")  # hard constraint: clock must be locked
 
     buf, _ = fmc.small_topk_prof_get()
     if buf.shape[1] <= T_PV_PURE:

@@ -46,6 +46,7 @@ import torch  # noqa: E402
 import flash_mla  # noqa: E402
 import flash_mla.cuda as fmc  # noqa: E402
 import lib  # noqa: E402  (FlashMLA/tests/lib.py)
+import gpu_clock  # noqa: E402  (hard clock-lock constraint)
 
 # Slot indices (keep in sync with prof_host.h)
 ISSUE_P, ISSUE_O, QK_DONE, P_EMPTY, SV_DONE, S_O_FULL, DID_RESCALE, KV_WAIT = range(8)
@@ -209,6 +210,8 @@ def main():
     torch.set_default_dtype(torch.bfloat16)
     torch.set_default_device("cuda:0")
     torch.cuda.set_device(0)
+
+    gpu_clock.require_locked("prof_small_topk sweep")  # hard constraint: clock must be locked
 
     # sanity: confirm the build is instrumented
     fmc.small_topk_prof_reset()

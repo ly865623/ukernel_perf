@@ -251,7 +251,12 @@ CPATH="$H/python3.12:$H" CUDA_HOME=/usr/local/cuda-13.2 \
   NVCC_THREADS=4 MAX_JOBS=10 \
   ../../.venv/bin/python setup.py build_ext --inplace          # 为 sm_110a 编插桩 kernel
 
-cd ../.. && .venv/bin/python tools/prof_small_topk.py \
+cd ../..
+# 硬约束：跑任何 kernel 前必须锁频（Thor→1197MHz / B200→1200MHz），否则脚本拒绝运行。
+sudo .venv/bin/python tools/gpu_clock.py lock                  # 锁频（需 root）
+.venv/bin/python tools/gpu_clock.py status                     # 确认 locked=True
+
+.venv/bin/python tools/prof_small_topk.py \
   --out docs/perf_model/flashmla_small_topk_clock64_results_thor.json
 .venv/bin/python tools/prof_rescale_probe.py                   # rescale 翻转（§4）
 .venv/bin/python tools/compare_thor_b200.py                    # 逐 stage 对比（§2/§3）
@@ -262,8 +267,13 @@ cd 3rdparty/FlashMLA && touch csrc/api/api.cpp && CPATH="$H/python3.12:$H" CUDA_
   ../../.venv/bin/python setup.py build_ext --inplace
 cd ../.. && .venv/bin/python tools/prof_mma_latency.py
 # 测完去掉 FLASHMLA_PROF_MMA_LAT 重编回正常版（touch api.cpp 后重跑上面第一个 build）
+# 跑完恢复默认频率：sudo .venv/bin/python tools/gpu_clock.py unlock
 ```
-clock64 频率标定：`tools/`（spin-loop，cudaEvent 计时）实测 ~1.26 GHz。
+**锁频策略（硬约束，[`tools/gpu_clock.py`](../../tools/gpu_clock.py)）**：B200→1200MHz、Thor→1197MHz；
+所有 prof/benchmark 脚本启动即 `require_locked()`，未锁则 abort（escape hatch `UKERNEL_ALLOW_UNLOCKED=1` 仅供调试、结果不作数）。
+锁频后 clock64 频率 = 锁定频率（Thor 1.197 GHz / B200 1.200 GHz），cycle→ns 换算确定化、跨 run 可比。
+> 注：§2/§5 现有数据是**锁频策略之前**用 boost clock 测的（Thor spin-loop 标定 ~1.26 GHz），cycle 域结论（II 比值、KV/II、MFU）与时钟无关、稳健；
+> §5 的 wall-clock 绝对值待锁频后重采（届时 Thor 用 1.197 GHz、B200 用 1.200 GHz）。
 
 ---
 

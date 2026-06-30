@@ -26,6 +26,7 @@ import torch  # noqa: E402
 import flash_mla  # noqa: E402
 import flash_mla.cuda as fmc  # noqa: E402
 from prof_small_topk import analyze  # noqa: E402
+import gpu_clock  # noqa: E402  (hard clock-lock constraint)
 
 B_TOPK = 64
 
@@ -57,6 +58,7 @@ def run(s_q, topk, ramp, seed=0):
 
 def main():
     torch.cuda.set_device(0)
+    gpu_clock.require_locked("prof_rescale_probe")  # hard constraint: clock must be locked
     s_q, topk = 2048, 1024
 
     print(f"# rescale_O probe (ramped-K). s_q={s_q} topk={topk}. All values in clock64 cycles.")
