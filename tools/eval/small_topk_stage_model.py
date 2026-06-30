@@ -1,0 +1,721 @@
+#!/usr/bin/env python3
+"""
+Evaluate the FlashMLA fwd_for_small_topk stage performance model.
+
+The model follows docs/perf_model/flashmla_small_topk_stage_model.md:
+
+    II = max(ResMII, RecMII)
+    ResMII = max(T_TC_step, T_mem_step, T_index_mask)
+    RecMII = max(
+        T_QK_path + T_SMa,
+        T_PV_path + T_SMlate,
+        T_PV_path + T_SMb,
+        (T_G_latency + T_QK_path + T_PV_path) / NUM_K_BUFS,
+    )
+
+It can consume the JSON files emitted by tools/prof_small_topk.py, or evaluate
+manual workloads from platform presets plus command-line overrides.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import statistics
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Iterable
+
+
+REPO = Path(__file__).resolve().parents[2]
+DEFAULT_PM = REPO / "docs" / "perf_model"
+
+# Kernel constants for fwd_for_small_topk/head128 prefill.
+H_Q = 128
+B_TOPK = 64
+D_Q = 512
+D_K = 512
+D_V = 512
+BF16_BYTES = 2
+F32_BYTES = 4
+INT32_BYTES = 4
+NUM_K_BUFS = 4
+
+# Per-cluster byte accounting.
+KV_BYTES_PER_BLOCK = B_TOPK * D_K * BF16_BYTES              # 64 KiB
+INDEX_BYTES_PER_BLOCK = 2 * B_TOPK * INT32_BYTES           # both CTAs load indices
+Q_BYTES_PER_TILE = H_Q * D_Q * BF16_BYTES                  # 128 KiB
+O_BYTES_PER_TILE = H_Q * D_V * BF16_BYTES                  # 128 KiB
+LSE_AUX_BYTES_PER_TILE = H_Q * 2 * F32_BYTES               # lse + max_logits
+
+DEFAULT_S_Q_SWEEP = [1024, 2048, 4096]
+DEFAULT_S_KV_SWEEP = [1024, 4096, 8192, 16384, 65536, 131072]
+
+
+@dataclass(frozen=True)
+class Platform:
+    name: str
+    sm_count: int
+    clock_ghz: float
+    bw_eff_gbps: float
+    tc_step_cyc: float
+    qk_path_cyc: float
+    pv_path_cyc: float
+    t_sma_cyc: float
+    t_sm_late_base_cyc: float
+    t_sm_late_rsc_cyc: float
+    t_smb_cyc: float
+    t_g_latency_cyc: float = 0.0
+    t_index_mask_cyc: float = 0.0
+
+    @property
+    def max_active_clusters(self) -> int:
+        # This kernel uses 2-SM clusters.
+        return max(1, self.sm_count // 2)
+
+
+PLATFORM_PRESETS: dict[str, Platform] = {
+    # B200 TC-bound baseline from docs/perf_model/flashmla_small_topk_clock64_results.md.
+    # bw_eff_gbps is an effective aggregate bandwidth knob, not the marketing peak.
+    "b200": Platform(
+        name="b200",
+        sm_count=148,
+        clock_ghz=1.200,   # LOCKED clock per gpu_clock.py policy (B200 -> 1200 MHz).
+                           # cycle-domain presets below are clock-independent (compute cycles).
+        bw_eff_gbps=8000.0,
+        tc_step_cyc=1810.0,
+        qk_path_cyc=1224.0,
+        pv_path_cyc=1340.0,
+        t_sma_cyc=160.0,
+        t_sm_late_base_cyc=190.0,
+        t_sm_late_rsc_cyc=870.0,
+        t_smb_cyc=190.0,
+    ),
+    # Thor aggregate effective bandwidth is the measured random-gather value at
+    # roughly 10 active clusters, not LPDDR5X peak.
+    "thor": Platform(
+        name="thor",
+        sm_count=20,
+        clock_ghz=1.197,   # LOCKED clock per gpu_clock.py policy (Thor -> 1197 MHz).
+        bw_eff_gbps=106.0,
+        tc_step_cyc=1755.0,
+        qk_path_cyc=825.0,
+        pv_path_cyc=825.0,
+        t_sma_cyc=165.0,
+        t_sm_late_base_cyc=190.0,
+        t_sm_late_rsc_cyc=920.0,
+        t_smb_cyc=190.0,
+    ),
+    # Same pipeline behavior as B200 by default. Override sm_count, clock, or
+    # bandwidth for GB200/B300-like or internal B200-like targets.
+    "b200-like": Platform(
+        name="b200-like",
+        sm_count=148,
+        clock_ghz=1.200,   # locked-clock baseline; override --clock-ghz for other targets
+        bw_eff_gbps=8000.0,
+        tc_step_cyc=1810.0,
+        qk_path_cyc=1224.0,
+        pv_path_cyc=1340.0,
+        t_sma_cyc=160.0,
+        t_sm_late_base_cyc=190.0,
+        t_sm_late_rsc_cyc=870.0,
+        t_smb_cyc=190.0,
+    ),
+}
+
+
+@dataclass
+class StageInputs:
+    s_q: int
+    s_kv: int
+    topk: int
+    n_blk: int
+    active_clusters: int
+    observed_ii_cyc: float | None
+    measured_kv_cyc: float
+    t_tc_step_cyc: float
+    t_mem_step_cyc: float
+    t_index_mask_cyc: float
+    t_qk_path_cyc: float
+    t_pv_path_cyc: float
+    t_sma_cyc: float
+    t_sm_late_cyc: float
+    t_smb_cyc: float
+    t_g_latency_cyc: float
+    fill_cyc: float
+    drain_cyc: float
+    mem_source: str
+    tile_io_mode: str
+
+
+@dataclass
+class ModelResult:
+    platform: str
+    s_q: int
+    s_kv: int
+    topk: int
+    n_blk: int
+    active_clusters: int
+    waves: list[int]
+    res_tc_cyc: float
+    res_mem_cyc: float
+    res_index_cyc: float
+    rec1_p_tmem_cyc: float
+    rec3_o_rescale_cyc: float
+    rec4_s_buffer_cyc: float
+    rec2_kv_latency_cyc: float
+    res_mii_cyc: float
+    rec_mii_cyc: float
+    ii_pred_cyc: float
+    ii_observed_cyc: float | None
+    ii_error_pct: float | None
+    bottleneck: str
+    regime: str
+    tile_cyc: float
+    tile_us: float
+    kernel_cyc: float
+    kernel_us: float
+    mem_source: str
+    tile_io_mode: str
+
+
+def ceil_div(a: int, b: int) -> int:
+    return (a + b - 1) // b
+
+
+def finite_or_none(x: Any) -> float | None:
+    if x is None:
+        return None
+    try:
+        y = float(x)
+    except (TypeError, ValueError):
+        return None
+    return y if math.isfinite(y) else None
+
+
+def cycles_from_bytes(nbytes: float, platform: Platform, active_clusters: int,
+                      bw_eff_gbps: float | None = None) -> float:
+    bw = platform.bw_eff_gbps if bw_eff_gbps is None else bw_eff_gbps
+    if nbytes <= 0:
+        return 0.0
+    if bw <= 0:
+        return math.inf
+    # bw_eff_gbps is aggregate GB/s. clock_ghz is cycles/ns.
+    # cycles = active_clusters * bytes / (GB/s * 1e9) * (GHz * 1e9)
+    return active_clusters * nbytes * platform.clock_ghz / bw
+
+
+def effective_tile_io_mode(mode: str, n_blk: int, auto_threshold: int) -> str:
+    if mode != "auto":
+        return mode
+    return "per-block" if n_blk <= auto_threshold else "fill-drain"
+
+
+def memory_bytes_for_mode(mode: str, n_blk: int, auto_threshold: int) -> tuple[float, float, float, str]:
+    eff = effective_tile_io_mode(mode, n_blk, auto_threshold)
+    per_block = KV_BYTES_PER_BLOCK + INDEX_BYTES_PER_BLOCK
+    fill = 0.0
+    drain = 0.0
+    if eff == "per-block":
+        per_block += (Q_BYTES_PER_TILE + O_BYTES_PER_TILE + LSE_AUX_BYTES_PER_TILE) / max(1, n_blk)
+    elif eff == "fill-drain":
+        fill += Q_BYTES_PER_TILE
+        drain += O_BYTES_PER_TILE + LSE_AUX_BYTES_PER_TILE
+    elif eff == "ignore":
+        pass
+    else:
+        raise ValueError(f"unknown tile I/O mode: {mode}")
+    return per_block, fill, drain, eff
+
+
+def wave_active_counts(s_q: int, platform: Platform, active_override: int | None) -> list[int]:
+    max_active = active_override or platform.max_active_clusters
+    max_active = max(1, min(max_active, s_q))
+    counts: list[int] = []
+    remaining = s_q
+    while remaining > 0:
+        cur = min(max_active, remaining)
+        counts.append(cur)
+        remaining -= cur
+    return counts
+
+
+def platform_from_args(args: argparse.Namespace, input_path: Path | None) -> Platform:
+    name = args.platform
+    if name == "auto":
+        text = str(input_path or "").lower()
+        name = "thor" if "thor" in text else "b200"
+    base = PLATFORM_PRESETS[name]
+    values = asdict(base)
+    values["name"] = name
+    for arg_name, field_name in [
+        ("sm_count", "sm_count"),
+        ("clock_ghz", "clock_ghz"),
+        ("bw_eff_gbps", "bw_eff_gbps"),
+        ("tc_step_cyc", "tc_step_cyc"),
+        ("qk_path_cyc", "qk_path_cyc"),
+        ("pv_path_cyc", "pv_path_cyc"),
+        ("t_sma_cyc", "t_sma_cyc"),
+        ("t_sm_late_base_cyc", "t_sm_late_base_cyc"),
+        ("t_sm_late_rsc_cyc", "t_sm_late_rsc_cyc"),
+        ("t_smb_cyc", "t_smb_cyc"),
+        ("t_g_latency_cyc", "t_g_latency_cyc"),
+        ("index_mask_cyc", "t_index_mask_cyc"),
+    ]:
+        val = getattr(args, arg_name)
+        if val is not None:
+            values[field_name] = val
+    return Platform(**values)
+
+
+def load_profile(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    data = json.loads(path.read_text())
+    rows = data.get("rows", [])
+    if not isinstance(rows, list):
+        raise ValueError(f"{path} does not contain a list at key 'rows'")
+    # Clock-lock provenance check: this model is pure host-side (no kernel run, so no
+    # require_locked here) -- but the data it consumes must have been collected with the
+    # GPU clock locked (gpu_clock.py policy). Surface that from the profiler stamp.
+    gc = data.get("gpu_clock")
+    if gc is None:
+        print(f"\033[33m[clock] WARN: {path.name} has no gpu_clock provenance -- "
+              f"likely collected before the clock-lock policy (boost clock); "
+              f"wall-clock derived numbers may not be reproducible.\033[0m", file=sys.stderr)
+    elif not gc.get("locked"):
+        print(f"\033[31m[clock] WARN: {path.name} was collected UNLOCKED "
+              f"(target {gc.get('target_mhz')} MHz, current {gc.get('current_mhz')} MHz) -- "
+              f"not valid for the record; re-collect with the clock locked.\033[0m", file=sys.stderr)
+    return data, rows
+
+
+def infer_tc_step_from_profile(rows: Iterable[dict[str, Any]], fallback: float) -> float:
+    candidates: list[float] = []
+    for row in rows:
+        agg = row.get("agg_cycles", {})
+        ii = finite_or_none(agg.get("II"))
+        if ii is None:
+            continue
+        rescale_frac = finite_or_none(agg.get("rescale_frac")) or 0.0
+        t_kv = finite_or_none(agg.get("T_KVwait"))
+        if rescale_frac > 0.05:
+            continue
+        if t_kv is not None and ii > 0 and t_kv / ii >= 0.20:
+            continue
+        candidates.append(ii)
+    return statistics.median(candidates) if candidates else fallback
+
+
+def pick(default: float, override: float | None, observed: Any = None) -> float:
+    if override is not None:
+        return float(override)
+    obs = finite_or_none(observed)
+    return obs if obs is not None else float(default)
+
+
+def row_topk(root: dict[str, Any], row: dict[str, Any], args: argparse.Namespace) -> int:
+    if row.get("topk") is not None:
+        return int(row["topk"])
+    if root.get("topk") is not None:
+        return int(root["topk"])
+    return int(args.topk)
+
+
+def mem_step_for_active(stage: StageInputs, platform: Platform, active_clusters: int,
+                        args: argparse.Namespace) -> tuple[float, str]:
+    per_block_bytes, _, _, _ = memory_bytes_for_mode(
+        args.tile_io_mode, stage.n_blk, args.tile_io_auto_nblk
+    )
+    bw_step = cycles_from_bytes(per_block_bytes, platform, active_clusters)
+
+    if args.mem_source == "bandwidth":
+        return bw_step, "bandwidth"
+
+    # For measured mode, measured_kv_cyc stores the measured/reference full-wave
+    # T_KV signal, scaled linearly for partial waves. This is intentionally a
+    # simple fair-share approximation.
+    measured = stage.measured_kv_cyc
+    if args.mem_source == "measured":
+        if measured <= 0:
+            return bw_step, "bandwidth(no measured T_KV)"
+        scaled = measured * active_clusters / max(1, stage.active_clusters)
+        return scaled, "measured_tkv_scaled"
+
+    # auto: if T_KV is present, trust it as the workload-specific locality
+    # signal. A fixed aggregate bandwidth preset is too pessimistic for cached
+    # small-s_kv rows and too crude for partially reused indices.
+    obs = stage.observed_ii_cyc
+    if measured > 0:
+        scaled = measured * active_clusters / max(1, stage.active_clusters)
+        if obs and measured / obs >= args.measured_kv_threshold:
+            return scaled, "auto:measured_tkv(binding)"
+        return scaled, "auto:measured_tkv(nonbinding)"
+    return bw_step, "auto:bandwidth"
+
+
+def build_stage_inputs(root: dict[str, Any], row: dict[str, Any], platform: Platform,
+                       args: argparse.Namespace, tc_step_calibrated: float) -> StageInputs:
+    agg = row.get("agg_cycles", {})
+    topk = row_topk(root, row, args)
+    n_blk = int(agg.get("n_blk") or ceil_div(topk, B_TOPK))
+    s_q = int(row["s_q"])
+    s_kv = int(row["s_kv"])
+    active = args.active_clusters or min(s_q, platform.max_active_clusters)
+
+    observed_ii = finite_or_none(agg.get("II"))
+    t_tc_step = float(args.tc_step_cyc) if args.tc_step_cyc is not None else tc_step_calibrated
+
+    t_sma = pick(platform.t_sma_cyc, args.t_sma_cyc, agg.get("T_SMa"))
+    if args.rescale_frac is not None:
+        base = pick(platform.t_sm_late_base_cyc, args.t_sm_late_base_cyc, agg.get("T_SMlate_norsc"))
+        rsc = pick(platform.t_sm_late_rsc_cyc, args.t_sm_late_rsc_cyc, agg.get("T_SMlate_rsc"))
+        t_sm_late = base + args.rescale_frac * (rsc - base)
+    else:
+        t_sm_late = pick(platform.t_sm_late_base_cyc, None, agg.get("T_SMlate"))
+
+    t_qk_path = pick(platform.qk_path_cyc, args.qk_path_cyc, agg.get("obs_QK"))
+    t_pv_path = pick(platform.pv_path_cyc, args.pv_path_cyc, agg.get("obs_PV"))
+    t_smb = pick(platform.t_smb_cyc, args.t_smb_cyc)
+    t_g_latency = pick(platform.t_g_latency_cyc, args.t_g_latency_cyc)
+    t_index_mask = pick(platform.t_index_mask_cyc, args.index_mask_cyc)
+
+    per_block_bytes, fill_bytes, drain_bytes, eff_tile_io_mode = memory_bytes_for_mode(
+        args.tile_io_mode, n_blk, args.tile_io_auto_nblk
+    )
+    mem_bw = cycles_from_bytes(per_block_bytes, platform, active)
+    t_kv = finite_or_none(agg.get("T_KVwait")) or 0.0
+    # Store a memory-stage estimate. mem_step_for_active will decide whether to
+    # trust measured T_KV or bandwidth and will rescale for partial waves.
+    t_mem_step = mem_bw
+
+    fill_cyc = float(args.fill_cyc or 0.0) + cycles_from_bytes(fill_bytes, platform, active)
+    drain_cyc = float(args.drain_cyc or 0.0) + cycles_from_bytes(drain_bytes, platform, active)
+
+    return StageInputs(
+        s_q=s_q,
+        s_kv=s_kv,
+        topk=topk,
+        n_blk=n_blk,
+        active_clusters=active,
+        observed_ii_cyc=observed_ii,
+        measured_kv_cyc=t_kv,
+        t_tc_step_cyc=t_tc_step,
+        t_mem_step_cyc=t_mem_step,
+        t_index_mask_cyc=t_index_mask,
+        t_qk_path_cyc=t_qk_path,
+        t_pv_path_cyc=t_pv_path,
+        t_sma_cyc=t_sma,
+        t_sm_late_cyc=t_sm_late,
+        t_smb_cyc=t_smb,
+        t_g_latency_cyc=t_g_latency,
+        fill_cyc=fill_cyc,
+        drain_cyc=drain_cyc,
+        mem_source=args.mem_source,
+        tile_io_mode=eff_tile_io_mode,
+    )
+
+
+def evaluate_stage(stage: StageInputs, platform: Platform, args: argparse.Namespace,
+                   active_clusters: int | None = None) -> tuple[ModelResult, float]:
+    active = active_clusters or stage.active_clusters
+    mem_step, mem_source = mem_step_for_active(stage, platform, active, args)
+
+    rec1 = stage.t_qk_path_cyc + stage.t_sma_cyc
+    rec3 = stage.t_pv_path_cyc + stage.t_sm_late_cyc
+    rec4 = stage.t_pv_path_cyc + stage.t_smb_cyc
+    rec2 = (stage.t_g_latency_cyc + stage.t_qk_path_cyc + stage.t_pv_path_cyc) / NUM_K_BUFS
+
+    res_components = {
+        "TC_step": stage.t_tc_step_cyc,
+        "mem_step": mem_step,
+        "index_mask": stage.t_index_mask_cyc,
+    }
+    rec_components = {
+        "rec1_P_tmem": rec1,
+        "rec3_O_rescale": rec3,
+        "rec4_S_buffer": rec4,
+        "rec2_KV_latency": rec2,
+    }
+    res_name, res_mii = max(res_components.items(), key=lambda kv: kv[1])
+    rec_name, rec_mii = max(rec_components.items(), key=lambda kv: kv[1])
+    if res_mii >= rec_mii:
+        bottleneck = res_name
+        if res_name == "TC_step":
+            regime = "FigA_TC_resource"
+        elif res_name == "mem_step":
+            regime = "FigC_memory_bandwidth"
+        else:
+            regime = "producer_index_mask"
+    else:
+        bottleneck = rec_name
+        regime = "FigB_recurrence"
+    ii = max(res_mii, rec_mii)
+    tile_cyc = stage.fill_cyc + max(0, stage.n_blk - 1) * ii + stage.drain_cyc
+
+    # Placeholder result for this active count; caller overwrites kernel fields
+    # with the wave sum for the original s_q.
+    obs = stage.observed_ii_cyc
+    err = ((ii - obs) / obs * 100.0) if obs else None
+    result = ModelResult(
+        platform=platform.name,
+        s_q=stage.s_q,
+        s_kv=stage.s_kv,
+        topk=stage.topk,
+        n_blk=stage.n_blk,
+        active_clusters=active,
+        waves=[],
+        res_tc_cyc=stage.t_tc_step_cyc,
+        res_mem_cyc=mem_step,
+        res_index_cyc=stage.t_index_mask_cyc,
+        rec1_p_tmem_cyc=rec1,
+        rec3_o_rescale_cyc=rec3,
+        rec4_s_buffer_cyc=rec4,
+        rec2_kv_latency_cyc=rec2,
+        res_mii_cyc=res_mii,
+        rec_mii_cyc=rec_mii,
+        ii_pred_cyc=ii,
+        ii_observed_cyc=obs,
+        ii_error_pct=err,
+        bottleneck=bottleneck,
+        regime=regime,
+        tile_cyc=tile_cyc,
+        tile_us=tile_cyc / (platform.clock_ghz * 1000.0),
+        kernel_cyc=tile_cyc,
+        kernel_us=tile_cyc / (platform.clock_ghz * 1000.0),
+        mem_source=mem_source,
+        tile_io_mode=stage.tile_io_mode,
+    )
+    return result, tile_cyc
+
+
+def evaluate(stage: StageInputs, platform: Platform, args: argparse.Namespace) -> ModelResult:
+    full_result, _ = evaluate_stage(stage, platform, args, stage.active_clusters)
+    waves = wave_active_counts(stage.s_q, platform, args.active_clusters)
+    kernel_cyc = 0.0
+    for active in waves:
+        wave_result, tile_cyc = evaluate_stage(stage, platform, args, active)
+        kernel_cyc += tile_cyc
+        # Keep the steady-state/full-wave result for reported components.
+        if active == stage.active_clusters:
+            full_result = wave_result
+    full_result.waves = waves
+    full_result.kernel_cyc = kernel_cyc
+    full_result.kernel_us = kernel_cyc / (platform.clock_ghz * 1000.0)
+    return full_result
+
+
+def manual_rows(args: argparse.Namespace) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    root = {"topk": args.topk, "rows": []}
+    rows = []
+    for s_q in args.s_q:
+        for s_kv in args.s_kv:
+            rows.append({"s_q": int(s_q), "s_kv": int(s_kv), "topk": int(args.topk), "agg_cycles": {}})
+    return root, rows
+
+
+def fmt_num(x: float | None, width: int = 8, prec: int = 0) -> str:
+    if x is None:
+        return " " * (width - 3) + "n/a"
+    return f"{x:{width}.{prec}f}"
+
+
+def print_table(results: list[ModelResult]) -> None:
+    hdr = (
+        f"{'plat':>9} {'s_q':>6} {'s_kv':>7} {'topk':>5} {'Nb':>3} {'C':>3} | "
+        f"{'II_pred':>8} {'II_obs':>8} {'err%':>7} | "
+        f"{'TC':>7} {'MEM':>8} {'IDX':>6} | "
+        f"{'rec1':>7} {'rec3':>7} {'rec4':>7} {'rec2':>7} | "
+        f"{'bottleneck':>15} {'regime':>21} | {'tile_us':>8} {'kernel_us':>10}"
+    )
+    print(hdr)
+    print("-" * len(hdr))
+    for r in results:
+        print(
+            f"{r.platform:>9} {r.s_q:6d} {r.s_kv:7d} {r.topk:5d} {r.n_blk:3d} {r.active_clusters:3d} | "
+            f"{fmt_num(r.ii_pred_cyc)} {fmt_num(r.ii_observed_cyc)} {fmt_num(r.ii_error_pct,7,1)} | "
+            f"{fmt_num(r.res_tc_cyc,7)} {fmt_num(r.res_mem_cyc,8)} {fmt_num(r.res_index_cyc,6)} | "
+            f"{fmt_num(r.rec1_p_tmem_cyc,7)} {fmt_num(r.rec3_o_rescale_cyc,7)} "
+            f"{fmt_num(r.rec4_s_buffer_cyc,7)} {fmt_num(r.rec2_kv_latency_cyc,7)} | "
+            f"{r.bottleneck:>15} {r.regime:>21} | "
+            f"{fmt_num(r.tile_us,8,2)} {fmt_num(r.kernel_us,10,2)}"
+        )
+
+
+CSV_COLUMNS = [
+    "platform",
+    "s_q",
+    "s_kv",
+    "topk",
+    "n_blk",
+    "active_clusters",
+    "wave_count",
+    "waves",
+    "ii_pred_cyc",
+    "ii_observed_cyc",
+    "ii_error_pct",
+    "res_tc_cyc",
+    "res_mem_cyc",
+    "res_index_cyc",
+    "rec1_p_tmem_cyc",
+    "rec3_o_rescale_cyc",
+    "rec4_s_buffer_cyc",
+    "rec2_kv_latency_cyc",
+    "res_mii_cyc",
+    "rec_mii_cyc",
+    "bottleneck",
+    "regime",
+    "tile_cyc",
+    "tile_us",
+    "kernel_cyc",
+    "kernel_us",
+    "mem_source",
+    "tile_io_mode",
+]
+
+
+def csv_value(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return ";".join(str(x) for x in value)
+    return value
+
+
+def result_to_csv_row(result: ModelResult) -> dict[str, Any]:
+    row = asdict(result)
+    row["wave_count"] = len(result.waves)
+    return {column: csv_value(row.get(column)) for column in CSV_COLUMNS}
+
+
+def write_csv(results: list[ModelResult], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(result_to_csv_row(r) for r in results)
+
+
+def print_csv(results: list[ModelResult]) -> None:
+    writer = csv.DictWriter(sys.stdout, fieldnames=CSV_COLUMNS, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(result_to_csv_row(r) for r in results)
+
+
+def parse_args() -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Evaluate the FlashMLA small_topk stage performance model."
+    )
+    ap.add_argument("--input", type=Path, help="prof_small_topk.py JSON to evaluate")
+    ap.add_argument("--platform", default="auto",
+                    choices=["auto", "b200", "thor", "b200-like"],
+                    help="hardware preset; auto infers thor from filename, otherwise b200")
+    ap.add_argument("--output-json", type=Path, help="write full model results as JSON")
+    ap.add_argument("--output-csv", type=Path, help="write model prediction rows as CSV")
+    ap.add_argument("--format", choices=["table", "json", "csv"], default="table")
+
+    # Manual workload mode when --input is absent.
+    ap.add_argument("--s-q", type=int, nargs="+", default=DEFAULT_S_Q_SWEEP,
+                    help=f"manual mode s_q values (default: {DEFAULT_S_Q_SWEEP})")
+    ap.add_argument("--s-kv", type=int, nargs="+", default=DEFAULT_S_KV_SWEEP,
+                    help=f"manual mode s_kv values (default: {DEFAULT_S_KV_SWEEP})")
+    ap.add_argument("--topk", type=int, default=1024)
+
+    # Platform overrides, useful for b200-like targets.
+    ap.add_argument("--sm-count", type=int)
+    ap.add_argument("--clock-ghz", type=float)
+    ap.add_argument("--bw-eff-gbps", type=float,
+                    help="effective aggregate bandwidth in GB/s")
+    ap.add_argument("--active-clusters", type=int,
+                    help="override concurrent clusters for steady-state and wave model")
+
+    # Stage overrides.
+    ap.add_argument("--tc-step-cyc", type=float)
+    ap.add_argument("--qk-path-cyc", type=float)
+    ap.add_argument("--pv-path-cyc", type=float)
+    ap.add_argument("--t-sma-cyc", type=float)
+    ap.add_argument("--t-sm-late-base-cyc", type=float)
+    ap.add_argument("--t-sm-late-rsc-cyc", type=float)
+    ap.add_argument("--t-smb-cyc", type=float)
+    ap.add_argument("--t-g-latency-cyc", type=float)
+    ap.add_argument("--index-mask-cyc", type=float)
+    ap.add_argument("--rescale-frac", type=float,
+                    help="override T_SMlate as base + frac * (rsc - base)")
+    ap.add_argument("--fill-cyc", type=float, default=0.0)
+    ap.add_argument("--drain-cyc", type=float, default=0.0)
+
+    ap.add_argument("--mem-source", choices=["auto", "bandwidth", "measured"], default="auto",
+                    help="auto uses measured T_KV when it is visibly memory-bound")
+    ap.add_argument("--measured-kv-threshold", type=float, default=0.20,
+                    help="T_KV/II threshold for auto measured memory source")
+    ap.add_argument("--tile-io-mode", choices=["auto", "per-block", "fill-drain", "ignore"],
+                    default="auto",
+                    help="how to account Q/O/LSE tile I/O")
+    ap.add_argument("--tile-io-auto-nblk", type=int, default=4,
+                    help="auto mode puts tile I/O into per-block bytes when n_blk <= this")
+    ap.add_argument("--calibrate-tc-from-profile", action=argparse.BooleanOptionalAction,
+                    default=None,
+                    help="infer T_TC_step from non-rescale, non-KV-bound input rows")
+    return ap.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    root: dict[str, Any]
+    rows: list[dict[str, Any]]
+    if args.input:
+        root, rows = load_profile(args.input)
+    else:
+        root, rows = manual_rows(args)
+
+    platform = platform_from_args(args, args.input)
+    do_calibrate = args.calibrate_tc_from_profile
+    if do_calibrate is None:
+        do_calibrate = bool(args.input) and args.tc_step_cyc is None
+    tc_step = infer_tc_step_from_profile(rows, platform.tc_step_cyc) if do_calibrate else platform.tc_step_cyc
+    if args.tc_step_cyc is not None:
+        tc_step = args.tc_step_cyc
+
+    results: list[ModelResult] = []
+    for row in rows:
+        stage = build_stage_inputs(root, row, platform, args, tc_step)
+        results.append(evaluate(stage, platform, args))
+
+    payload = {
+        "model": "flashmla_small_topk_stage_model",
+        "platform": asdict(platform),
+        "tc_step_cyc_used": tc_step,
+        "constants": {
+            "B_TOPK": B_TOPK,
+            "D_K": D_K,
+            "D_V": D_V,
+            "KV_BYTES_PER_BLOCK": KV_BYTES_PER_BLOCK,
+            "INDEX_BYTES_PER_BLOCK": INDEX_BYTES_PER_BLOCK,
+            "Q_BYTES_PER_TILE": Q_BYTES_PER_TILE,
+            "O_BYTES_PER_TILE": O_BYTES_PER_TILE,
+            "LSE_AUX_BYTES_PER_TILE": LSE_AUX_BYTES_PER_TILE,
+        },
+        "results": [asdict(r) for r in results],
+    }
+
+    if args.output_json:
+        args.output_json.parent.mkdir(parents=True, exist_ok=True)
+        args.output_json.write_text(json.dumps(payload, indent=2))
+    if args.output_csv:
+        write_csv(results, args.output_csv)
+
+    if args.format == "json":
+        print(json.dumps(payload, indent=2))
+    elif args.format == "csv":
+        print_csv(results)
+    else:
+        print_table(results)
+        if args.output_json:
+            print(f"\nwrote {args.output_json}")
+        if args.output_csv:
+            print(f"\nwrote {args.output_csv}")
+
+
+if __name__ == "__main__":
+    main()
