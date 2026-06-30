@@ -187,15 +187,15 @@ W8 发射 MMA 后，等**自己发的那条 MMA** retire 再记录 `clock64(reti
 （所以该 build 的 II/qk_occ/T_KV 无意义），但隔离出纯 MMA 延迟：
 
 ```
-  s_q    s_kv | T_QK_pure  T_PV_pure | QK/PV
- 1024    1024 |      832       826   | 1.01
- 2048    1024 |      822       832   | 0.99
- 2048    8192 |      823       822   | 1.00
- 2048   32768 |      818       818   | 1.00   ← 大 s_kv 也一样（gather stall 与 MMA 无关）
- 4096    4096 |      826       830   | 1.00
+  s_q    s_kv | T_QK_pure  T_PV_pure | QK/PV   (Thor 锁频 1197MHz)
+ 1024    1024 |      812       824   | 0.99
+ 1024    8192 |      818       829   | 0.99
+ 1024   32768 |      816       824   | 0.99   ← 大 s_kv 也一样（gather stall 与 MMA 无关）
+ 2048    1024 |      822       821   | 1.00
+ 4096    8192 |      818       824   | 0.99
 ```
 
-**Thor 上 `T_QK_pure ≈ T_PV_pure ≈ 825 cyc，ratio 1.00`**（跨全部 workload）。
+**Thor 上 `T_QK_pure ≈ T_PV_pure ≈ 820 cyc，ratio ~1.00`**（锁频 1197MHz，跨全部 workload；与 boost 期 ~825 一致——印证 cycle 计数与时钟无关）。
 直接证明 QK 与 PV 的 MMA 执行时间严格相等 → FLOP 相等（QK 的 `[64,128,256]` dual-gemm 与 PV 的 `[64,512,64]`，
 `N×K` 都 = 32768）。这把 §3.1 的「`obs_QK≈obs_PV` 软证据」升级为同-warp 直测的硬证据，也彻底解释了
 `obs`/`qk_occ` 的 QK:PV≈2 都是发射/相位假象、与算力无关。
