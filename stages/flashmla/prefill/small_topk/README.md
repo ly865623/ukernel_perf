@@ -20,15 +20,21 @@ Design spec: [`docs/superpowers/specs/2026-06-29-flashmla-small-topk-stage-ukern
 common/stage_harness.cuh   # 2-CTA cluster launch, SM-clock spin calibration, clock64 helper
 qload_utccp/               # S0 Q-load (TMA) + UTCCP (smem->tmem)   -- DONE
 kv_gather/                 # S1 KV gather (tma_gather4_cta_group_2)  -- DONE
+index_mask/                # W9 index load -> valid-mask producer    -- DONE
 qk_mma/                    # S2 QK-MMA stage (P = Q·Kᵀ)              -- DONE
 softmax/                   # S3 softmax (retrieve+reduce+exp+rescale)-- DONE
 pv_mma/                    # S4 PV-MMA stage (O += S·V)              -- DONE
 epilogue/                  # S5 epilogue (tmem_ld O + bf16 + TMA store) -- DONE
+tc_barrier/                # W8 ready/arrive barrier primitive costs -- DONE
+tc_fence/                  # tcgen05/fence primitive diagnostics     -- DONE
+tc_issue/                  # W8 issue_P/issue_O + lightweight WG3 feedback primitive -- DONE
+tc_step/                   # diagnostic-only integration probe       -- DONE
 #   each dir: <stage>_stage.cu + Makefile (all reuse common/stage_harness.cuh)
 ```
 
-All six pipeline stages are now isolated. Build/run any with `make run` in its dir
-(`make ARCH=sm_110a run` for Thor). Every stage compiles for sm_100a / sm_110a / sm_103a.
+The six main pipeline stages plus W9/index and W8 integration probes are isolated.
+Build/run any with `make run` in its dir (`make ARCH=sm_110a run` for Thor).
+Every stage compiles for sm_100a / sm_110a / sm_103a.
 
 ## Build & run (platform via `ARCH`)
 
@@ -41,6 +47,18 @@ All six pipeline stages are now isolated. Build/run any with `make run` in its d
 `CUDA_HOME` defaults to `/usr/local/cuda` (override if needed: `make CUDA_HOME=/usr/local/cuda-13.3`).
 The device-side guard `KERUTILS_ENABLE_SM100A` and the tcgen05 `cta_group::2` paths resolve
 automatically from `__CUDA_ARCH__` — no per-platform `#ifdef`. Consumer sm_120 is excluded by design.
+
+To collect the model input JSON, use the repo Python environment so the FlashMLA Python extension
+matches its CPython ABI:
+
+```
+.venv/bin/python tools/eval/measure_stages.py --gpu 2 --arch sm_100a --cuda-home /usr/local/cuda-13.3
+```
+
+Besides stage timings, this writes `workload_signals.rescale_patterns`: per-inner-block
+`DID_RESCALE` bitmaps collected from the instrumented FlashMLA profiler. Only the bitmaps are
+used by the model; full-kernel timing fields remain analysis-only. The testcase RNGs are reset to
+`--rescale-seed` before each workload so the bitmap is reproducible and independent of sweep order.
 
 ```
 $ make run      # B200
@@ -56,17 +74,22 @@ Two *different, both-real* quantities (`make run` prints all three modes):
 | mode | cyc | meaning |
 |---|---|---|
 | **throughput** | **512** | TC resource cost — how fast QK results are produced back-to-back (3 rotating accumulators). Matches theory ~542. |
-| **observed-latency** (isolated) | **~740** | producer (W8) issues + multicast-commits; a separate consumer warp (WG3 softmax stand-in) does the real suspending `wait()` on `bar_QK_done`, with the single-buffer P recurrence. Issue→observed. |
-| **observed-latency (+contention)** | **~1142–1230** | same, while the other warps hammer smem — **reproduces the in-kernel `obs_QK ≈ 1142`** (the latency that actually gates softmax). |
+| **observed-latency** (isolated) | **~740** | producer (W8) issues + multicast-commits; a separate consumer warp (WG3 softmax stand-in) does the real suspending `wait()` on `bar_QK_done`, with the single-buffer P recurrence. Issue->observed. |
+| **observed-latency (+env)** | **~685** | full source WG3 path: warps 12..15 in both CTAs wait `QK_done`, retrieve P from tmem, and arrive `P_empty`; exported as `obs_wg3_env` and `obs_env`. |
 
-**Why two numbers, both real:** *throughput* (512) is the resource occupancy; *observed-latency* (740 isolated, ~1142
-under real contention) is what the consumer (softmax) waits on and what gates the pipeline recurrence. The faithful
-cross-warp `wait()` path reproduces the kernel's `obs_QK`, and **contention raises it (740 → ~1142)** — the real effect.
+**Why two numbers, both real:** *throughput* (512) is the resource occupancy; *observed-latency* (740 isolated, ~685
+with the full WG3 handoff) is what the consumer (softmax) waits on and what gates the pipeline recurrence. The faithful
+cross-warp `wait()` path reproduces the kernel's QK completion path. The stage model uses `obs_wg3_env` when present;
+older JSON without that field falls back to `obs_env`, then isolated/historical fields.
+
+PV-MMA uses the same split: `obs_wg3_env` is the full WG3 observation of `SV_done` plus
+the 256-arrival `S_O_full` handoff. It does not include the following SMlate/store-S/rescale
+body, which is measured by `softmax`.
 
 > Methodology note: an earlier self-poll probe (producer busy-polling its *own* MMA) is **not** how the kernel
 > observes completion and gave artifactual numbers (it dropped under contention). The faithful measurement uses a
 > separate consumer warp doing the real suspending `wait()` on the multicast barrier — matching how softmax sees QK.
-> Use **throughput** for resource cost and **observed-latency(+contention)** for the recurrence-relevant latency.
+> Use **throughput** for resource cost and **observed-latency(+env)** for the recurrence-relevant latency.
 
 ## Measurements (PV-MMA, B200) — and QK vs PV
 
@@ -76,13 +99,13 @@ PV (`O += S·V`, SS MMA, accumulator O@tmem; consumer waits `bar_SV_done`, arriv
 |---|---|---|
 | throughput | 512 | **512** |
 | observed-latency (isolated) | ~740 | **~748** |
-| observed-latency (+contention) | ~1142–1230 | ~1235 |
+| observed-latency (+env) | ~685 | **~675** |
+| observed-latency (+source env) | ~700 | **~680** |
 
 **QK ≈ PV in isolation** (equal FLOP 4.19M each → equal throughput 512; equal observed-latency ~745). So the two
-MMAs cost the same on the TC. The in-kernel difference (`obs_QK≈1142` vs `obs_PV≈1346`) is **stage-specific
-contention/recurrence in the full kernel** (PV's env3 path through softmax-rescale differs from QK's P-retrieve),
-not the MMA ops themselves. The synthetic uniform contention here gives ~1235 for both (it doesn't replicate each
-stage's exact in-kernel recurrence).
+MMAs cost the same on the TC. The `obs_wg3_env` measurements isolate the WG3 observation handoff; `obs_src_env`
+adds finite WG1/W9 source-role background for resource fidelity. Downstream recurrence is modeled by `softmax`,
+`tc_issue`, and the max-plus trace.
 
 ## Measurements — non-MMA stages (B200, cycles)
 
@@ -96,8 +119,18 @@ issue→barrier-complete latency with realistic, rotating global buffers (so loa
 | **S0 Q-load** | `SM100_TMA_2SM_LOAD_5D` (128×512 bf16) | **~1020–1280** | issue→`bar_sQ_full`; per outer loop, not per tile; memory-latency jitter |
 | **S0 UTCCP** | 16× `SM100_UTCCP_128dp256bit_2cta` + commit | **~1212** | smem.Q→tmem (dual-gemm grouped) |
 | **S1 KV-gather** | 64×2 `tma_gather4_cta_group_2` (64×512 bf16) | **~1420** /tile | by-index gather, expect_tx 64 KB; most DRAM-bound |
+|  | W8 cross-WG wait on `bar_KV_full` after WG1 issue | **~150** | `w8_kv_wait`; captures W8-visible TMA tail/wakeup for `ISSUE_P` |
+| **W9 index-mask** | `load_indices_and_generate_mask` + mask ring arrive | **~570** /block | producer-side service for `bar_valid_coord_scales_full` |
 | **S5 epi-compute** | tmem_ld O + scale + bf16 + st_shared | **~1289** | WG0, 128 thr |
 | **S5 TMA-store** | `SM90_TMA_STORE_5D` issue→wait | **~2116** | normally overlapped (fire-and-forget in the kernel) |
+| **W8 tc-issue** | local `issue_P; issue_O` cadence | **~1032** /block | `SOLO`; W8 local issue floor and QK/PV issue-window baseline |
+|  | local `issue_P; issue_O` + smem background contention | **~1032** /block | diagnostic; smem-only pressure |
+|  | `issue_P; issue_O` + lightweight WG3 feedback | **~1030** /block | `P_empty/S_O_full` feedback only; no KV gather/W9 |
+|  | `issue_P; issue_O` + WG3 feedback + finite source-role pressure | **~1490** /block | preferred model input for W8/WG3 issue/commit fixed bubble |
+| **W8 tc-step** | coupled + contended `issue_P; issue_O` cadence | **~1825** /block | diagnostic-only integration probe |
+
+`tc_step` is intentionally diagnostic-only. The model must not consume it as a
+prediction input; use `tc_issue` plus `tc_barrier` primitives instead.
 
 > Isolation note: cross-stage barriers (`bar_QK_done`, `bar_SV_done`, `bar_li_full`, `bar_tQ_empty`, …) are the
 > *other* stages' latencies — they're dropped from each stage's own measurement. Barriers a stage still **arrives**

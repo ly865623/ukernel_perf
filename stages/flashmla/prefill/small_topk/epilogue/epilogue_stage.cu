@@ -138,13 +138,16 @@ epilogue_stage_kernel(unsigned long long* out, const __grid_constant__ CUtensorM
 }
 
 int main(int argc, char** argv) {
-    int n_iters = (argc > 1) ? atoi(argv[1]) : 2000;
     using namespace stageharness;
+    int n_iters = int_arg(argc, argv, 2000);
+    bool js = has_flag(argc, argv, "--json");
     size_t smem = sizeof(SMP);
-    printf("# epilogue stage ukernel | device=%s | smem=%zu B | tmem=512 cols | cluster=2 CTA\n",
-           device_name(), smem);
-    printf("# H_Q=%d D_V=%d B_EPI=%d S_Q=%d ; tmem_ld O + bf16 + st_shared ; SM90_TMA_STORE_5D\n",
-           H_Q, D_V, B_EPI, S_Q);
+    if (!js) {
+        printf("# epilogue stage ukernel | device=%s | smem=%zu B | tmem=512 cols | cluster=2 CTA\n",
+               device_name(), smem);
+        printf("# H_Q=%d D_V=%d B_EPI=%d S_Q=%d ; tmem_ld O + bf16 + st_shared ; SM90_TMA_STORE_5D\n",
+               H_Q, D_V, B_EPI, S_Q);
+    }
 
     size_t on = (size_t)S_Q * H_Q * D_V;
     bf16* dout_g; SH_CUDA_CHECK(cudaMalloc(&dout_g, on * sizeof(bf16)));
@@ -164,8 +167,11 @@ int main(int argc, char** argv) {
     cudaMemcpy(d, h, sizeof(h), cudaMemcpyHostToDevice);
     launch_cluster(epilogue_stage_kernel, 1, Kernel::NUM_THREADS, smem, d, tmap, n_iters, (int)SOLO);
     cudaMemcpy(h, d, sizeof(h), cudaMemcpyDeviceToHost);
-    printf("epi-compute : %4llu cyc   [tmem_ld O + scale + bf16 + st_shared + NamedBarrier ; WG0]\n", h[0]);
-    printf("TMA-store   : %4llu cyc   [issue -> tma_store_wait<0> ; smem.Q -> global O (overlapped in kernel)]\n", h[1]);
+    if (js) printf("{\"stage\":\"epilogue\",\"epi_compute\":%llu,\"tma_store\":%llu}\n", h[0], h[1]);
+    else {
+        printf("epi-compute : %4llu cyc   [tmem_ld O + scale + bf16 + st_shared + NamedBarrier ; WG0]\n", h[0]);
+        printf("TMA-store   : %4llu cyc   [issue -> tma_store_wait<0> ; smem.Q -> global O (overlapped in kernel)]\n", h[1]);
+    }
     cudaFree(d); cudaFree(dout_g);
     return 0;
 }

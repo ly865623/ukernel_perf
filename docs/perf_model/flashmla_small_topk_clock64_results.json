@@ -4,6 +4,13 @@
   "qk_theo_cyc": 542.1277730133334,
   "pv_theo_cyc": 542.1277730133334,
   "tc_theo_cyc": 1084.2555460266667,
+  "gpu_clock": {
+    "platform_cc_major": 10,
+    "target_mhz": 1200,
+    "current_mhz": 1200,
+    "locked": true,
+    "detail": "clocks.current.sm=1200"
+  },
   "topk": 1024,
   "rows": [
     {
@@ -12,18 +19,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1879.0,
-        "qk_occ": 1222.5,
-        "pv_occ": 672.5,
-        "T_SMa": 135.5,
-        "T_SMlate": 171.0,
-        "T_SMlate_norsc": 171.0,
+        "II": 1796.5,
+        "qk_occ": 1155.5,
+        "pv_occ": 633.5,
+        "T_SMa": 171.5,
+        "T_SMlate": 197.0,
+        "T_SMlate_norsc": 197.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 111.5,
-        "slack1": 405.0,
-        "slack3": 238.5,
-        "obs_QK": 1342.0,
-        "obs_PV": 1501.0,
+        "T_KVwait": 106.5,
+        "slack1": 469.0,
+        "slack3": 249.0,
+        "obs_QK": 1150.5,
+        "obs_PV": 1337.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -43,23 +50,16 @@
           0,
           0
         ],
-        "env1_wait": 147.5,
-        "QK_issue": 233.5,
-        "env3_wait": 696.5,
-        "PV_issue": 134.5,
-        "qk_wait": 163.0,
-        "sv_wait": 137.5,
-        "residual": 555.5,
-        "L_qk_serialized": 852.0,
-        "L_pv_serialized": 832.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.2155401809473124,
-        "g3": 0.12692921766897286,
+        "g1": 0.2610631784024492,
+        "g3": 0.13860283885332592,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5770386088486784
+      "tc_mfu": 0.6035377378383895
     },
     {
       "s_q": 1024,
@@ -67,18 +67,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1937.0,
-        "qk_occ": 1264.5,
-        "pv_occ": 669.5,
-        "T_SMa": 135.5,
-        "T_SMlate": 179.5,
-        "T_SMlate_norsc": 179.5,
+        "II": 1747.0,
+        "qk_occ": 1136.5,
+        "pv_occ": 629.5,
+        "T_SMa": 160.5,
+        "T_SMlate": 185.5,
+        "T_SMlate_norsc": 185.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 113.0,
-        "slack1": 402.5,
-        "slack3": 240.5,
-        "obs_QK": 1385.0,
-        "obs_PV": 1502.0,
+        "T_KVwait": 107.0,
+        "slack1": 471.0,
+        "slack3": 266.0,
+        "obs_QK": 1112.5,
+        "obs_PV": 1346.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -98,23 +98,16 @@
           0,
           0
         ],
-        "env1_wait": 154.5,
-        "QK_issue": 244.0,
-        "env3_wait": 753.5,
-        "PV_issue": 136.5,
-        "qk_wait": 166.5,
-        "sv_wait": 137.0,
-        "residual": 535.5,
-        "L_qk_serialized": 860.5,
-        "L_pv_serialized": 835.5
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20779556014455344,
-        "g3": 0.12416107382550336,
+        "g1": 0.26960503720664,
+        "g3": 0.1522610188895249,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5597602199414903
+      "tc_mfu": 0.6206385495287159
     },
     {
       "s_q": 1024,
@@ -122,18 +115,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1946.0,
-        "qk_occ": 1258.0,
-        "pv_occ": 655.0,
-        "T_SMa": 136.0,
-        "T_SMlate": 199.5,
-        "T_SMlate_norsc": 199.5,
+        "II": 1780.5,
+        "qk_occ": 1153.5,
+        "pv_occ": 641.5,
+        "T_SMa": 177.0,
+        "T_SMlate": 189.5,
+        "T_SMlate_norsc": 189.5,
         "T_SMlate_rsc": null,
         "T_KVwait": 109.5,
-        "slack1": 407.0,
-        "slack3": 242.5,
-        "obs_QK": 1394.5,
-        "obs_PV": 1484.0,
+        "slack1": 477.0,
+        "slack3": 257.0,
+        "obs_QK": 1135.5,
+        "obs_PV": 1351.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -153,23 +146,16 @@
           0,
           0
         ],
-        "env1_wait": 167.5,
-        "QK_issue": 223.0,
-        "env3_wait": 742.5,
-        "PV_issue": 131.5,
-        "qk_wait": 160.5,
-        "sv_wait": 137.5,
-        "residual": 572.0,
-        "L_qk_serialized": 865.0,
-        "L_pv_serialized": 834.5
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.2091469681397739,
-        "g3": 0.12461459403905448,
+        "g1": 0.2679022746419545,
+        "g3": 0.14434147711317047,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5571714008359028
+      "tc_mfu": 0.6089612726911916
     },
     {
       "s_q": 1024,
@@ -177,18 +163,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1959.5,
-        "qk_occ": 1275.0,
-        "pv_occ": 672.0,
-        "T_SMa": 136.5,
-        "T_SMlate": 177.5,
-        "T_SMlate_norsc": 177.5,
+        "II": 1808.5,
+        "qk_occ": 1172.0,
+        "pv_occ": 646.5,
+        "T_SMa": 160.0,
+        "T_SMlate": 191.5,
+        "T_SMlate_norsc": 191.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 119.5,
-        "slack1": 411.5,
-        "slack3": 235.5,
-        "obs_QK": 1390.5,
-        "obs_PV": 1521.5,
+        "T_KVwait": 109.0,
+        "slack1": 487.0,
+        "slack3": 246.0,
+        "obs_QK": 1136.0,
+        "obs_PV": 1337.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -208,23 +194,16 @@
           0,
           0
         ],
-        "env1_wait": 156.5,
-        "QK_issue": 247.0,
-        "env3_wait": 786.0,
-        "PV_issue": 131.5,
-        "qk_wait": 167.5,
-        "sv_wait": 140.5,
-        "residual": 519.0,
-        "L_qk_serialized": 858.5,
-        "L_pv_serialized": 835.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.21000255167134474,
-        "g3": 0.12018372033682062,
+        "g1": 0.26928393696433506,
+        "g3": 0.13602432955487972,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5533327614323382
+      "tc_mfu": 0.5995330638798267
     },
     {
       "s_q": 1024,
@@ -232,18 +211,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1930.0,
-        "qk_occ": 1213.0,
-        "pv_occ": 697.5,
-        "T_SMa": 135.5,
-        "T_SMlate": 177.0,
-        "T_SMlate_norsc": 177.0,
+        "II": 1837.0,
+        "qk_occ": 1221.0,
+        "pv_occ": 627.5,
+        "T_SMa": 162.0,
+        "T_SMlate": 189.0,
+        "T_SMlate_norsc": 189.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 113.0,
-        "slack1": 427.5,
-        "slack3": 237.5,
-        "obs_QK": 1348.0,
-        "obs_PV": 1527.5,
+        "T_KVwait": 110.0,
+        "slack1": 470.5,
+        "slack3": 295.5,
+        "obs_QK": 1190.5,
+        "obs_PV": 1317.0,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -263,23 +242,16 @@
           0,
           0
         ],
-        "env1_wait": 161.5,
-        "QK_issue": 253.5,
-        "env3_wait": 717.0,
-        "PV_issue": 136.0,
-        "qk_wait": 173.5,
-        "sv_wait": 139.0,
-        "residual": 549.0,
-        "L_qk_serialized": 860.5,
-        "L_pv_serialized": 839.5
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.22150259067357514,
-        "g3": 0.12305699481865284,
+        "g1": 0.2561241154055525,
+        "g3": 0.1608600979858465,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5617904383557859
+      "tc_mfu": 0.5902316527091273
     },
     {
       "s_q": 1024,
@@ -287,18 +259,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 2024.0,
-        "qk_occ": 1296.0,
-        "pv_occ": 664.5,
-        "T_SMa": 136.0,
-        "T_SMlate": 196.0,
-        "T_SMlate_norsc": 196.0,
+        "II": 1827.0,
+        "qk_occ": 1210.0,
+        "pv_occ": 645.0,
+        "T_SMa": 176.0,
+        "T_SMlate": 186.0,
+        "T_SMlate_norsc": 186.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 126.5,
-        "slack1": 418.0,
-        "slack3": 244.5,
-        "obs_QK": 1410.0,
-        "obs_PV": 1523.5,
+        "T_KVwait": 109.0,
+        "slack1": 481.0,
+        "slack3": 262.0,
+        "obs_QK": 1189.5,
+        "obs_PV": 1386.0,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -318,23 +290,16 @@
           0,
           0
         ],
-        "env1_wait": 164.5,
-        "QK_issue": 229.5,
-        "env3_wait": 781.5,
-        "PV_issue": 128.5,
-        "qk_wait": 173.5,
-        "sv_wait": 140.0,
-        "residual": 593.5,
-        "L_qk_serialized": 852.0,
-        "L_pv_serialized": 845.5
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20652173913043478,
-        "g3": 0.12080039525691699,
+        "g1": 0.26327312534209085,
+        "g3": 0.14340448823207444,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5356993804479578
+      "tc_mfu": 0.5934622583616128
     },
     {
       "s_q": 1024,
@@ -342,18 +307,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1959.0,
-        "qk_occ": 1288.0,
-        "pv_occ": 671.0,
-        "T_SMa": 136.0,
-        "T_SMlate": 177.0,
-        "T_SMlate_norsc": 177.0,
+        "II": 1819.5,
+        "qk_occ": 1185.0,
+        "pv_occ": 643.0,
+        "T_SMa": 158.0,
+        "T_SMlate": 190.5,
+        "T_SMlate_norsc": 190.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 117.0,
-        "slack1": 413.0,
-        "slack3": 233.5,
-        "obs_QK": 1405.5,
-        "obs_PV": 1533.0,
+        "T_KVwait": 109.0,
+        "slack1": 491.5,
+        "slack3": 284.0,
+        "obs_QK": 1166.0,
+        "obs_PV": 1313.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -373,23 +338,16 @@
           0,
           0
         ],
-        "env1_wait": 157.5,
-        "QK_issue": 236.0,
-        "env3_wait": 783.5,
-        "PV_issue": 129.0,
-        "qk_wait": 157.5,
-        "sv_wait": 140.5,
-        "residual": 536.0,
-        "L_qk_serialized": 857.5,
-        "L_pv_serialized": 839.5
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.21082184788157224,
-        "g3": 0.11919346605410924,
+        "g1": 0.2701291563616378,
+        "g3": 0.15608683704314372,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5534739898043219
+      "tc_mfu": 0.5959085166401026
     },
     {
       "s_q": 2048,
@@ -397,73 +355,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1899.5,
-        "qk_occ": 1224.5,
-        "pv_occ": 661.0,
-        "T_SMa": 134.5,
-        "T_SMlate": 169.5,
-        "T_SMlate_norsc": 169.5,
-        "T_SMlate_rsc": null,
-        "T_KVwait": 115.5,
-        "slack1": 415.5,
-        "slack3": 237.5,
-        "obs_QK": 1361.5,
-        "obs_PV": 1493.0,
-        "rescale_frac": 0.0,
-        "did_rescale": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        "env1_wait": 159.5,
-        "QK_issue": 231.5,
-        "env3_wait": 706.0,
-        "PV_issue": 131.0,
-        "qk_wait": 169.0,
-        "sv_wait": 140.0,
-        "residual": 556.0,
-        "L_qk_serialized": 860.0,
-        "L_pv_serialized": 834.0
-      },
-      "class": {
-        "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.2187417741510924,
-        "g3": 0.12503290339563042,
-        "binding": "TC/KV (no softmax-edge gating)"
-      },
-      "tc_mfu": 0.5708110271264368
-    },
-    {
-      "s_q": 2048,
-      "s_kv": 4096,
-      "topk": 1024,
-      "agg_cycles": {
-        "n_blk": 16,
-        "II": 1928.0,
-        "qk_occ": 1239.5,
-        "pv_occ": 675.0,
-        "T_SMa": 136.5,
+        "II": 1787.5,
+        "qk_occ": 1159.0,
+        "pv_occ": 647.5,
+        "T_SMa": 165.5,
         "T_SMlate": 183.0,
         "T_SMlate_norsc": 183.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 112.0,
-        "slack1": 402.0,
-        "slack3": 241.5,
-        "obs_QK": 1386.0,
-        "obs_PV": 1524.0,
+        "T_KVwait": 115.5,
+        "slack1": 486.0,
+        "slack3": 253.5,
+        "obs_QK": 1148.0,
+        "obs_PV": 1316.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -483,23 +386,64 @@
           0,
           0
         ],
-        "env1_wait": 154.5,
-        "QK_issue": 236.0,
-        "env3_wait": 752.0,
-        "PV_issue": 132.5,
-        "qk_wait": 164.5,
-        "sv_wait": 135.0,
-        "residual": 541.0,
-        "L_qk_serialized": 855.5,
-        "L_pv_serialized": 835.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20850622406639005,
-        "g3": 0.12525933609958506,
+        "g1": 0.2718881118881119,
+        "g3": 0.14181818181818182,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5623732085200553
+      "tc_mfu": 0.6065765292456877
+    },
+    {
+      "s_q": 2048,
+      "s_kv": 4096,
+      "topk": 1024,
+      "agg_cycles": {
+        "n_blk": 16,
+        "II": 1791.0,
+        "qk_occ": 1164.5,
+        "pv_occ": 653.0,
+        "T_SMa": 157.0,
+        "T_SMlate": 180.5,
+        "T_SMlate_norsc": 180.5,
+        "T_SMlate_rsc": null,
+        "T_KVwait": 106.5,
+        "slack1": 483.5,
+        "slack3": 257.0,
+        "obs_QK": 1134.0,
+        "obs_PV": 1308.5,
+        "rescale_frac": 0.0,
+        "did_rescale": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "L_qk": null,
+        "L_pv": null
+      },
+      "class": {
+        "verdict": "RESOURCE (Fig A: TC/KV-bound)",
+        "g1": 0.2699609156895589,
+        "g3": 0.14349525404801786,
+        "binding": "TC/KV (no softmax-edge gating)"
+      },
+      "tc_mfu": 0.6053911479769216
     },
     {
       "s_q": 2048,
@@ -507,18 +451,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1891.0,
-        "qk_occ": 1234.0,
-        "pv_occ": 667.0,
-        "T_SMa": 136.5,
-        "T_SMlate": 182.0,
-        "T_SMlate_norsc": 182.0,
+        "II": 1806.5,
+        "qk_occ": 1167.0,
+        "pv_occ": 642.0,
+        "T_SMa": 164.0,
+        "T_SMlate": 189.0,
+        "T_SMlate_norsc": 189.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 111.5,
-        "slack1": 409.0,
-        "slack3": 236.0,
-        "obs_QK": 1357.0,
-        "obs_PV": 1506.5,
+        "T_KVwait": 106.0,
+        "slack1": 479.5,
+        "slack3": 269.0,
+        "obs_QK": 1153.0,
+        "obs_PV": 1342.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -538,23 +482,16 @@
           0,
           0
         ],
-        "env1_wait": 150.5,
-        "QK_issue": 242.0,
-        "env3_wait": 738.0,
-        "PV_issue": 131.5,
-        "qk_wait": 159.0,
-        "sv_wait": 136.0,
-        "residual": 517.5,
-        "L_qk_serialized": 852.5,
-        "L_pv_serialized": 833.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.2162876784769963,
-        "g3": 0.12480169222633528,
+        "g1": 0.26543039025740384,
+        "g3": 0.14890672571270414,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5733768091098185
+      "tc_mfu": 0.6001968148500785
     },
     {
       "s_q": 2048,
@@ -562,18 +499,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1914.5,
-        "qk_occ": 1256.5,
-        "pv_occ": 672.0,
-        "T_SMa": 135.5,
-        "T_SMlate": 177.0,
-        "T_SMlate_norsc": 177.0,
+        "II": 1848.0,
+        "qk_occ": 1229.5,
+        "pv_occ": 639.0,
+        "T_SMa": 157.5,
+        "T_SMlate": 187.5,
+        "T_SMlate_norsc": 187.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 108.0,
-        "slack1": 419.0,
-        "slack3": 243.5,
-        "obs_QK": 1383.0,
-        "obs_PV": 1519.0,
+        "T_KVwait": 111.5,
+        "slack1": 485.5,
+        "slack3": 250.5,
+        "obs_QK": 1217.5,
+        "obs_PV": 1350.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -593,23 +530,16 @@
           0,
           0
         ],
-        "env1_wait": 149.0,
-        "QK_issue": 236.5,
-        "env3_wait": 741.0,
-        "PV_issue": 141.5,
-        "qk_wait": 169.0,
-        "sv_wait": 136.5,
-        "residual": 538.5,
-        "L_qk_serialized": 858.5,
-        "L_pv_serialized": 836.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.21885609819796292,
-        "g3": 0.1271872551580047,
+        "g1": 0.26271645021645024,
+        "g3": 0.13555194805194806,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5663387547801864
+      "tc_mfu": 0.5867183690620491
     },
     {
       "s_q": 2048,
@@ -617,18 +547,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1957.5,
-        "qk_occ": 1294.0,
-        "pv_occ": 668.5,
-        "T_SMa": 137.0,
-        "T_SMlate": 209.0,
-        "T_SMlate_norsc": 209.0,
+        "II": 1784.0,
+        "qk_occ": 1142.0,
+        "pv_occ": 633.5,
+        "T_SMa": 167.0,
+        "T_SMlate": 185.5,
+        "T_SMlate_norsc": 185.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 109.5,
-        "slack1": 398.5,
-        "slack3": 237.0,
-        "obs_QK": 1414.0,
-        "obs_PV": 1511.5,
+        "T_KVwait": 109.0,
+        "slack1": 449.5,
+        "slack3": 260.5,
+        "obs_QK": 1118.0,
+        "obs_PV": 1335.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -648,23 +578,16 @@
           0,
           0
         ],
-        "env1_wait": 160.0,
-        "QK_issue": 249.5,
-        "env3_wait": 794.5,
-        "PV_issue": 132.0,
-        "qk_wait": 164.5,
-        "sv_wait": 141.0,
-        "residual": 512.0,
-        "L_qk_serialized": 849.5,
-        "L_pv_serialized": 834.5
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20357598978288632,
-        "g3": 0.1210727969348659,
+        "g1": 0.25196188340807174,
+        "g3": 0.1460201793721973,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.553898107804172
+      "tc_mfu": 0.6077665616741406
     },
     {
       "s_q": 2048,
@@ -672,18 +595,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 2021.0,
-        "qk_occ": 1289.0,
-        "pv_occ": 681.0,
-        "T_SMa": 136.0,
-        "T_SMlate": 180.5,
-        "T_SMlate_norsc": 180.5,
+        "II": 1832.0,
+        "qk_occ": 1180.5,
+        "pv_occ": 634.5,
+        "T_SMa": 172.0,
+        "T_SMlate": 189.5,
+        "T_SMlate_norsc": 189.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 108.5,
-        "slack1": 399.0,
-        "slack3": 250.5,
-        "obs_QK": 1421.5,
-        "obs_PV": 1512.0,
+        "T_KVwait": 105.0,
+        "slack1": 467.5,
+        "slack3": 286.5,
+        "obs_QK": 1164.0,
+        "obs_PV": 1339.0,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -703,23 +626,16 @@
           0,
           0
         ],
-        "env1_wait": 145.0,
-        "QK_issue": 225.5,
-        "env3_wait": 785.5,
-        "PV_issue": 135.0,
-        "qk_wait": 174.5,
-        "sv_wait": 135.5,
-        "residual": 621.5,
-        "L_qk_serialized": 861.0,
-        "L_pv_serialized": 839.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.19742701632855023,
-        "g3": 0.123948540326571,
+        "g1": 0.25518558951965065,
+        "g3": 0.15638646288209607,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.53649457992413
+      "tc_mfu": 0.5918425469577875
     },
     {
       "s_q": 2048,
@@ -727,18 +643,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 2031.5,
-        "qk_occ": 1301.0,
-        "pv_occ": 663.0,
-        "T_SMa": 137.0,
-        "T_SMlate": 176.5,
-        "T_SMlate_norsc": 176.5,
+        "II": 1820.5,
+        "qk_occ": 1188.5,
+        "pv_occ": 640.0,
+        "T_SMa": 180.5,
+        "T_SMlate": 181.5,
+        "T_SMlate_norsc": 181.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 115.0,
-        "slack1": 402.5,
-        "slack3": 244.0,
-        "obs_QK": 1390.0,
-        "obs_PV": 1518.0,
+        "T_KVwait": 108.0,
+        "slack1": 468.5,
+        "slack3": 293.5,
+        "obs_QK": 1166.0,
+        "obs_PV": 1358.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -758,23 +674,16 @@
           0,
           0
         ],
-        "env1_wait": 155.0,
-        "QK_issue": 223.5,
-        "env3_wait": 796.0,
-        "PV_issue": 128.5,
-        "qk_wait": 162.5,
-        "sv_wait": 139.5,
-        "residual": 613.5,
-        "L_qk_serialized": 863.0,
-        "L_pv_serialized": 843.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.1981294609894167,
-        "g3": 0.12010829436377062,
+        "g1": 0.2573468827245262,
+        "g3": 0.16121944520736062,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5337216569168923
+      "tc_mfu": 0.5955811843046782
     },
     {
       "s_q": 4096,
@@ -782,18 +691,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1946.0,
-        "qk_occ": 1319.5,
-        "pv_occ": 643.0,
-        "T_SMa": 137.0,
-        "T_SMlate": 231.5,
-        "T_SMlate_norsc": 231.5,
+        "II": 1795.0,
+        "qk_occ": 1160.5,
+        "pv_occ": 635.0,
+        "T_SMa": 163.0,
+        "T_SMlate": 183.5,
+        "T_SMlate_norsc": 183.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 109.5,
-        "slack1": 395.0,
-        "slack3": 238.0,
-        "obs_QK": 1428.5,
-        "obs_PV": 1515.0,
+        "T_KVwait": 110.0,
+        "slack1": 477.5,
+        "slack3": 249.5,
+        "obs_QK": 1157.5,
+        "obs_PV": 1363.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -813,23 +722,16 @@
           0,
           0
         ],
-        "env1_wait": 149.0,
-        "QK_issue": 225.0,
-        "env3_wait": 795.5,
-        "PV_issue": 130.5,
-        "qk_wait": 161.5,
-        "sv_wait": 140.5,
-        "residual": 536.5,
-        "L_qk_serialized": 851.5,
-        "L_pv_serialized": 835.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20298047276464543,
-        "g3": 0.1223021582733813,
+        "g1": 0.266016713091922,
+        "g3": 0.13899721448467967,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5571714008359028
+      "tc_mfu": 0.6040420869229342
     },
     {
       "s_q": 4096,
@@ -837,18 +739,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1944.5,
-        "qk_occ": 1267.5,
-        "pv_occ": 673.0,
-        "T_SMa": 133.0,
-        "T_SMlate": 182.0,
-        "T_SMlate_norsc": 182.0,
+        "II": 1805.5,
+        "qk_occ": 1162.0,
+        "pv_occ": 651.5,
+        "T_SMa": 168.0,
+        "T_SMlate": 179.5,
+        "T_SMlate_norsc": 179.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 111.0,
-        "slack1": 405.0,
-        "slack3": 235.5,
-        "obs_QK": 1388.0,
-        "obs_PV": 1497.0,
+        "T_KVwait": 105.0,
+        "slack1": 467.0,
+        "slack3": 250.5,
+        "obs_QK": 1145.5,
+        "obs_PV": 1341.0,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -868,23 +770,16 @@
           0,
           0
         ],
-        "env1_wait": 165.0,
-        "QK_issue": 243.5,
-        "env3_wait": 754.5,
-        "PV_issue": 129.0,
-        "qk_wait": 169.5,
-        "sv_wait": 141.5,
-        "residual": 541.5,
-        "L_qk_serialized": 853.0,
-        "L_pv_serialized": 832.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20827976343533042,
-        "g3": 0.12111082540498842,
+        "g1": 0.25865411243422876,
+        "g3": 0.13874273054555525,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5576012064935287
+      "tc_mfu": 0.6005292417760547
     },
     {
       "s_q": 4096,
@@ -892,18 +787,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1920.5,
-        "qk_occ": 1286.5,
-        "pv_occ": 655.0,
-        "T_SMa": 133.5,
-        "T_SMlate": 188.0,
-        "T_SMlate_norsc": 188.0,
+        "II": 1801.0,
+        "qk_occ": 1164.5,
+        "pv_occ": 639.5,
+        "T_SMa": 164.0,
+        "T_SMlate": 181.0,
+        "T_SMlate_norsc": 181.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 115.0,
-        "slack1": 402.5,
-        "slack3": 240.5,
-        "obs_QK": 1406.5,
-        "obs_PV": 1496.0,
+        "T_KVwait": 106.0,
+        "slack1": 481.0,
+        "slack3": 272.5,
+        "obs_QK": 1155.5,
+        "obs_PV": 1341.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -923,23 +818,16 @@
           0,
           0
         ],
-        "env1_wait": 171.0,
-        "QK_issue": 239.5,
-        "env3_wait": 778.5,
-        "PV_issue": 128.0,
-        "qk_wait": 161.0,
-        "sv_wait": 141.0,
-        "residual": 488.5,
-        "L_qk_serialized": 858.5,
-        "L_pv_serialized": 832.5
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20958083832335328,
-        "g3": 0.12522780525904711,
+        "g1": 0.2670738478622987,
+        "g3": 0.1513048306496391,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5645694069391651
+      "tc_mfu": 0.6020297312752175
     },
     {
       "s_q": 4096,
@@ -947,18 +835,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1916.0,
-        "qk_occ": 1256.5,
-        "pv_occ": 675.5,
-        "T_SMa": 136.5,
-        "T_SMlate": 196.0,
-        "T_SMlate_norsc": 196.0,
+        "II": 1824.0,
+        "qk_occ": 1210.0,
+        "pv_occ": 632.0,
+        "T_SMa": 176.0,
+        "T_SMlate": 187.0,
+        "T_SMlate_norsc": 187.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 116.5,
-        "slack1": 417.0,
-        "slack3": 239.5,
-        "obs_QK": 1368.5,
-        "obs_PV": 1510.0,
+        "T_KVwait": 102.0,
+        "slack1": 454.0,
+        "slack3": 243.5,
+        "obs_QK": 1193.0,
+        "obs_PV": 1365.0,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -978,23 +866,16 @@
           0,
           0
         ],
-        "env1_wait": 160.0,
-        "QK_issue": 231.5,
-        "env3_wait": 763.0,
-        "PV_issue": 133.5,
-        "qk_wait": 162.5,
-        "sv_wait": 137.0,
-        "residual": 511.5,
-        "L_qk_serialized": 857.0,
-        "L_pv_serialized": 838.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.2176409185803758,
-        "g3": 0.125,
+        "g1": 0.24890350877192982,
+        "g3": 0.13349780701754385,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5658953789283229
+      "tc_mfu": 0.5944383476023392
     },
     {
       "s_q": 4096,
@@ -1002,18 +883,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1955.0,
-        "qk_occ": 1284.0,
-        "pv_occ": 661.0,
-        "T_SMa": 134.0,
-        "T_SMlate": 190.0,
-        "T_SMlate_norsc": 190.0,
+        "II": 1782.5,
+        "qk_occ": 1154.5,
+        "pv_occ": 634.0,
+        "T_SMa": 159.5,
+        "T_SMlate": 183.5,
+        "T_SMlate_norsc": 183.5,
         "T_SMlate_rsc": null,
-        "T_KVwait": 111.5,
-        "slack1": 400.5,
-        "slack3": 241.5,
-        "obs_QK": 1421.0,
-        "obs_PV": 1503.0,
+        "T_KVwait": 105.5,
+        "slack1": 472.5,
+        "slack3": 253.5,
+        "obs_QK": 1107.0,
+        "obs_PV": 1320.0,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -1033,23 +914,16 @@
           0,
           0
         ],
-        "env1_wait": 166.5,
-        "QK_issue": 239.5,
-        "env3_wait": 761.5,
-        "PV_issue": 132.0,
-        "qk_wait": 166.0,
-        "sv_wait": 136.0,
-        "residual": 544.0,
-        "L_qk_serialized": 863.5,
-        "L_pv_serialized": 836.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20485933503836318,
-        "g3": 0.12352941176470589,
+        "g1": 0.2650771388499299,
+        "g3": 0.14221598877980365,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5546064174049447
+      "tc_mfu": 0.6082780061860683
     },
     {
       "s_q": 4096,
@@ -1057,18 +931,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 1967.0,
-        "qk_occ": 1268.5,
-        "pv_occ": 676.5,
-        "T_SMa": 134.0,
-        "T_SMlate": 185.0,
-        "T_SMlate_norsc": 185.0,
+        "II": 1816.0,
+        "qk_occ": 1200.0,
+        "pv_occ": 650.0,
+        "T_SMa": 181.0,
+        "T_SMlate": 190.0,
+        "T_SMlate_norsc": 190.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 117.5,
-        "slack1": 412.5,
-        "slack3": 242.0,
-        "obs_QK": 1398.0,
-        "obs_PV": 1502.0,
+        "T_KVwait": 116.0,
+        "slack1": 466.0,
+        "slack3": 274.0,
+        "obs_QK": 1194.0,
+        "obs_PV": 1348.0,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -1088,23 +962,16 @@
           0,
           0
         ],
-        "env1_wait": 158.0,
-        "QK_issue": 245.5,
-        "env3_wait": 755.5,
-        "PV_issue": 131.0,
-        "qk_wait": 169.5,
-        "sv_wait": 137.5,
-        "residual": 559.5,
-        "L_qk_serialized": 857.5,
-        "L_pv_serialized": 835.5
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.20971021860701575,
-        "g3": 0.12302999491611591,
+        "g1": 0.2566079295154185,
+        "g3": 0.15088105726872247,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.5512229517166582
+      "tc_mfu": 0.5970570187371512
     },
     {
       "s_q": 4096,
@@ -1112,18 +979,18 @@
       "topk": 1024,
       "agg_cycles": {
         "n_blk": 16,
-        "II": 2021.5,
-        "qk_occ": 1266.0,
-        "pv_occ": 676.0,
-        "T_SMa": 137.5,
-        "T_SMlate": 171.0,
-        "T_SMlate_norsc": 171.0,
+        "II": 1805.0,
+        "qk_occ": 1190.0,
+        "pv_occ": 635.0,
+        "T_SMa": 169.0,
+        "T_SMlate": 185.0,
+        "T_SMlate_norsc": 185.0,
         "T_SMlate_rsc": null,
-        "T_KVwait": 108.5,
-        "slack1": 429.5,
-        "slack3": 239.5,
-        "obs_QK": 1366.5,
-        "obs_PV": 1520.0,
+        "T_KVwait": 107.5,
+        "slack1": 471.0,
+        "slack3": 258.0,
+        "obs_QK": 1156.5,
+        "obs_PV": 1330.5,
         "rescale_frac": 0.0,
         "did_rescale": [
           0,
@@ -1143,25 +1010,16 @@
           0,
           0
         ],
-        "env1_wait": 136.5,
-        "QK_issue": 234.5,
-        "env3_wait": 752.0,
-        "PV_issue": 130.5,
-        "qk_wait": 151.5,
-        "sv_wait": 138.5,
-        "residual": 659.5,
-        "L_qk_serialized": 857.0,
-        "L_pv_serialized": 841.0
+        "L_qk": null,
+        "L_pv": null
       },
       "class": {
         "verdict": "RESOURCE (Fig A: TC/KV-bound)",
-        "g1": 0.21246599060103882,
-        "g3": 0.1184763789265397,
+        "g1": 0.26094182825484763,
+        "g3": 0.14293628808864267,
         "binding": "TC/KV (no softmax-edge gating)"
       },
-      "tc_mfu": 0.536361882773518
+      "tc_mfu": 0.6006955933665743
     }
-  ],
-  "build": "FLASHMLA_PROF_SMALL_TOPK + FLASHMLA_PROF_DEEP (pipelined; sm_100f)",
-  "notes": "II / qk_occ / pv_occ / obs_QK / obs_PV / T_KV / deep slots are from the PIPELINED build (no FLASHMLA_PROF_MMA_LAT). L_qk_serialized / L_pv_serialized are W8-observed single-MMA completion latency from a SEPARATE +FLASHMLA_PROF_MMA_LAT run, which SERIALIZES W8 (waits each MMA to retire) -> in that build II/occupancy/obs are NOT valid, so only the per-MMA latency is taken from it. The two are not directly additive."
+  ]
 }

@@ -42,6 +42,10 @@ FLASHMLA = REPO / "3rdparty" / "FlashMLA"
 sys.path.insert(0, str(FLASHMLA))           # flash_mla package (built .so lives here)
 sys.path.insert(0, str(FLASHMLA / "tests"))  # lib / kernelkit / ref
 
+# Align torch CUDA ordering with nvidia-smi (so device N == `nvidia-smi -i N` == the GPU
+# gpu_clock checks). Must be set before torch initializes CUDA.
+os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+
 import torch  # noqa: E402
 import flash_mla  # noqa: E402
 import flash_mla.cuda as fmc  # noqa: E402
@@ -50,9 +54,7 @@ import gpu_clock  # noqa: E402  (hard clock-lock constraint)
 
 # Slot indices (keep in sync with prof_host.h)
 (ISSUE_P, ISSUE_O, QK_DONE, P_EMPTY, SV_DONE, S_O_FULL, DID_RESCALE, KV_WAIT,
- P_ENTER, QK_ISSUED, O_ENTER, PV_ISSUED,
- QK_WAIT_ENTER, SV_WAIT_ENTER,   # 8-13: FLASHMLA_PROF_DEEP
- QK_SELF, PV_SELF) = range(16)   # 14-15: FLASHMLA_PROF_MMA_LAT (W8-observed MMA completion, suspending wait)
+ QK_SELF, PV_SELF) = range(10)   # 8-9: FLASHMLA_PROF_MMA_LAT (W8-observed MMA completion, suspending wait)
 
 # --- B200 tensor-core theory, for sustained TC MFU ---
 # Kernel config: H_Q=128, B_TOPK=64, D_K=512, D_V=512; cluster = 2 CTA = 2 SM.
@@ -119,8 +121,6 @@ def analyze(buf, nblk, trim=2):
 
     II, qk_occ, pv_occ, T_SMa, T_SMlate, slack1, slack3, rescale = ([] for _ in range(8))
     obs_QK, obs_PV, T_KV = [], [], []
-    env1_wait, QK_issue, env3_wait, PV_issue = [], [], [], []   # deep slots
-    qk_wait, sv_wait = [], []   # softmax block-time on each MMA-completion barrier (validation)
     L_qk, L_pv = [], []         # W8-observed MMA-completion latency (FLASHMLA_PROF_MMA_LAT, suspending wait)
     for k in range(n):
         II.append(_sub(col(ISSUE_P, k + 1), col(ISSUE_P, k)))
@@ -137,17 +137,10 @@ def analyze(buf, nblk, trim=2):
         # exec time and NOT the steady-state gather period (= II). For bandwidth use 64KB/II, not /T_KV.
         T_KV.append(_sub(col(ISSUE_P, k), col(KV_WAIT, k)))
         rescale.append(b[k][DID_RESCALE] if k < n else 0)
-        # --- deep slots (FLASHMLA_PROF_DEEP); None unless built with it ---
-        env1_wait.append(_sub(col(KV_WAIT, k), col(P_ENTER, k)))       # bar_P_empty.wait
-        QK_issue.append(_sub(col(QK_ISSUED, k), col(ISSUE_P, k)))      # QK MMA issue back-pressure (TC accept)
-        env3_wait.append(_sub(col(ISSUE_O, k), col(O_ENTER, k)))       # bar_S_O_full.wait
-        PV_issue.append(_sub(col(PV_ISSUED, k), col(ISSUE_O, k)))      # PV MMA issue back-pressure (TC accept)
-        # validation: how long softmax was blocked on each MMA-completion barrier.
-        qk_wait.append(_sub(col(QK_DONE, k), col(QK_WAIT_ENTER, k)))   # >0 => QK_DONE is completion-limited
-        sv_wait.append(_sub(col(SV_DONE, k), col(SV_WAIT_ENTER, k)))   # >0 => SV_DONE is completion-limited
         # FLASHMLA_PROF_MMA_LAT: MMA-completion latency observed ON the issuing warp W8 via a
         # suspending wait on the same done-barrier (incl. W8's suspend->wakeup). Same-warp, so
-        # obs_QK - L_qk ~= the cross-warp observation delta (vs softmax's WG3 wait).
+        # obs_QK - L_qk ~= the cross-warp observation delta (vs softmax's WG3 wait). NOTE: in an
+        # _MMA_LAT build W8 serializes -> II / qk_occ / pv_occ / obs are NOT pipelined values there.
         L_qk.append(_sub(col(QK_SELF, k), col(ISSUE_P, k)))
         L_pv.append(_sub(col(PV_SELF, k), col(ISSUE_O, k)))
 
@@ -178,22 +171,11 @@ def analyze(buf, nblk, trim=2):
         "rescale_frac": sum(rescale[lo:hi]) / max(1, hi - lo),
         # Portable artifact: per-inner-block rescale bitmap (data-dependent, platform-invariant).
         "did_rescale": [int(x) for x in rescale[:n]],
-        # Deep decomposition of II (FLASHMLA_PROF_DEEP). None unless built with it.
-        "env1_wait": median(env1_wait[sl]),
-        "QK_issue": median(QK_issue[sl]),
-        "env3_wait": median(env3_wait[sl]),
-        "PV_issue": median(PV_issue[sl]),
-        # Validation: softmax block-time on the MMA-completion barriers (>0 => completion-limited).
-        "qk_wait": median(qk_wait[sl]),
-        "sv_wait": median(sv_wait[sl]),
-        # W8-observed MMA-completion latency via suspending wait (FLASHMLA_PROF_MMA_LAT).
+        # W8-observed MMA-completion latency via suspending wait (FLASHMLA_PROF_MMA_LAT; None
+        # unless built with it -- and when it IS built, II/qk_occ/pv_occ/obs above are serialized).
         "L_qk": median(L_qk[sl]),
         "L_pv": median(L_pv[sl]),
     }
-    # residual = II - (all measured sub-segments). Captures umma_arrive/commit, rs.update,
-    # loop tail, tensor-descriptor setup, tcgen05 fences -- i.e. fixed per-block overhead.
-    _parts = [agg["env1_wait"], agg["T_KVwait"], agg["QK_issue"], agg["env3_wait"], agg["PV_issue"]]
-    agg["residual"] = (agg["II"] - sum(_parts)) if (agg["II"] is not None and all(p is not None for p in _parts)) else None
     series = dict(II=II, qk_occ=qk_occ, pv_occ=pv_occ, T_SMa=T_SMa,
                   T_SMlate=T_SMlate, T_KVwait=T_KV, slack1=slack1, slack3=slack3,
                   rescale=rescale)
@@ -237,13 +219,16 @@ def main():
     ap.add_argument("--s_kv", type=int, nargs="+",
                     default=[1024, 4096, 8192, 16384, 32768, 65536, 131072])
     ap.add_argument("--topk", type=int, default=1024)
+    ap.add_argument("--gpu", type=int, default=int(os.getenv("UKERNEL_GPU", "2")),
+                    help="GPU index (default 2 = this box's pinned-1200MHz GPU; or set UKERNEL_GPU; Thor: 0)")
     ap.add_argument("--out", type=str, default=str(REPO / "docs" / "perf_model" /
                                                    "flashmla_small_topk_clock64_results.json"))
     args = ap.parse_args()
 
+    os.environ["UKERNEL_GPU"] = str(args.gpu)   # so gpu_clock checks THIS GPU's lock state
     torch.set_default_dtype(torch.bfloat16)
-    torch.set_default_device("cuda:0")
-    torch.cuda.set_device(0)
+    torch.set_default_device(f"cuda:{args.gpu}")
+    torch.cuda.set_device(args.gpu)
 
     gpu_clock.require_locked("prof_small_topk sweep")  # hard constraint: clock must be locked
 
@@ -290,48 +275,20 @@ def main():
                   f"{f(agg['slack1'])} {f(agg['slack3'])} | {m(tc_mfu)} "
                   f"{agg['rescale_frac']*100:4.0f} | {cls['verdict']}")
 
-    # --- deep decomposition of II (only if built with FLASHMLA_PROF_DEEP) ---
-    if rows and rows[0]["agg_cycles"].get("QK_issue") is not None:
-        print("\n# II decomposition (FLASHMLA_PROF_DEEP). cyc + % of II. "
-              "QKiss/PViss = MMA-issue back-pressure on W8 (TC accept rate); the rest = waits/overhead.")
-        dh = (f"{'s_q':>6} {'s_kv':>7} | {'II':>6} | {'env1':>9} {'T_KV':>9} {'QKiss':>10} "
-              f"{'env3':>9} {'PViss':>10} {'resid':>9} | {'TC_iss%':>7}")
-        print(dh); print("-" * len(dh))
+    # --- single-MMA latency L_qk/L_pv (only if built with FLASHMLA_PROF_MMA_LAT) ---
+    if rows and rows[0]["agg_cycles"].get("L_qk") is not None:
+        print("\n# MMA latency (FLASHMLA_PROF_MMA_LAT): L_qk = QK_SELF-ISSUE_P, L_pv = PV_SELF-ISSUE_O")
+        print("#   = single-MMA completion observed ON the issuing warp W8 via a suspending wait (incl. wakeup).")
+        print("#   \033[33mNOTE: this build SERIALIZES W8 -> II / qk_occ / pv_occ / obs_QK / obs_PV are NOT")
+        print("#         pipelined values; only L_qk/L_pv are meaningful here.\033[0m")
+        lh = f"{'s_q':>6} {'s_kv':>7} | {'L_qk':>7} {'L_pv':>7} | {'obs_QK*':>8} {'obs_PV*':>8}  (*serialized)"
+        print(lh); print("-" * len(lh))
+        def g(x):
+            return f"{x:7.0f}" if x is not None else "    n/a"
         for rec in rows:
-            a = rec["agg_cycles"]; II = a["II"]
-            def fp(x):
-                return f"{x:5.0f}({x/II*100:3.0f}%)" if (x is not None and II) else "      n/a"
-            tc_iss = ((a["QK_issue"] + a["PV_issue"]) / II) if II else None
-            tc_iss_s = f"{tc_iss*100:6.1f}%" if tc_iss is not None else "    n/a"
-            print(f"{rec['s_q']:6d} {rec['s_kv']:7d} | {II:6.0f} | "
-                  f"{fp(a['env1_wait'])} {fp(a['T_KVwait'])} {fp(a['QK_issue'])} "
-                  f"{fp(a['env3_wait'])} {fp(a['PV_issue'])} {fp(a['residual'])} | {tc_iss_s}")
-
-        # validation of the cross-warp completion stamps obs_QK/obs_PV
-        if rows[0]["agg_cycles"].get("qk_wait") is not None:
-            print("\n# obs_QK/obs_PV validation: softmax block-time on each MMA-completion barrier.")
-            print("#   qk_wait = QK_DONE - QK_WAIT_ENTER ; sv_wait = SV_DONE - SV_WAIT_ENTER (cyc).")
-            print("#   wait >> 0  => stamp is MMA-COMPLETION-limited (softmax was already blocked)")
-            print("#               => obs = true MMA latency + small mbarrier wakeup (clean).")
-            print("#   wait ~ 0   => softmax ARRIVED LATE => obs reflects softmax arrival (biased).")
-            has_self = rows[0]["agg_cycles"].get("L_qk") is not None
-            extra = f" {'L_qk*':>7} {'L_pv*':>7} |" if has_self else ""
-            vh = (f"{'s_q':>6} {'s_kv':>7} | {'qk_wait':>8} {'obs_QK':>7} | "
-                  f"{'sv_wait':>8} {'obs_PV':>7} |{extra} verdict")
-            print(vh); print("-" * len(vh))
-            if has_self:
-                print("#   L_qk*/L_pv* = MMA completion observed ON W8 via suspending wait (FLASHMLA_PROF_MMA_LAT);")
-                print("#               same-warp, so obs_QK - L_qk ~= the cross-warp observation delta.")
-            for rec in rows:
-                a = rec["agg_cycles"]
-                qw, sw = a.get("qk_wait"), a.get("sv_wait")
-                ok = (qw is not None and sw is not None and qw > 50 and sw > 50)
-                v = "completion-limited (obs valid)" if ok else "check (arrival-limited?)"
-                def g(x):
-                    return f"{x:7.0f}" if x is not None else "    n/a"
-                ex = f" {g(a.get('L_qk'))} {g(a.get('L_pv'))} |" if has_self else ""
-                print(f"{rec['s_q']:6d} {rec['s_kv']:7d} | {g(qw)} {g(a['obs_QK'])} | "
-                      f"{g(sw)} {g(a['obs_PV'])} |{ex} {v}")
+            a = rec["agg_cycles"]
+            print(f"{rec['s_q']:6d} {rec['s_kv']:7d} | {g(a.get('L_qk'))} {g(a.get('L_pv'))} | "
+                  f"{g(a.get('obs_QK')):>8} {g(a.get('obs_PV')):>8}")
 
     Path(args.out).write_text(json.dumps(
         {"unit": "clock64_cycles",

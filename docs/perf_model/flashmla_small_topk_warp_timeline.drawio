@@ -1,0 +1,391 @@
+<mxfile host="65bd71144e">
+    <diagram name="1 - Warp roles overview" id="warpRolesOverview">
+        <mxGraphModel dx="799" dy="513" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="880" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="p1_title" value="FlashMLA small_topk prefill：warp-role tile timeline" style="text;html=1;fontSize=20;fontStyle=1;align=left;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="20" width="900" height="35" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_subtitle" value="Cluster = 2 CTA, 512 threads = 16 warps.  W8 是 TC 主轴；WG1/W9 是 producer；WG3 是 softmax consumer/producer；WG0 做 tile 级 Q/O 搬运。" style="text;html=1;fontSize=12;align=left;verticalAlign=middle;fontColor=#666666;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="55" width="1200" height="28" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lane_wg0" value="" style="rounded=0;fillColor=#f5f5f5;strokeColor=#cccccc;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="105" width="1390" height="85" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lane_wg1" value="" style="rounded=0;fillColor=#fff2cc;strokeColor=#d6b656;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="205" width="1390" height="80" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lane_w9" value="" style="rounded=0;fillColor=#e1d5e7;strokeColor=#9673a6;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="300" width="1390" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lane_w8" value="" style="rounded=0;fillColor=#dae8fc;strokeColor=#6c8ebf;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="385" width="1390" height="95" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lane_wg3" value="" style="rounded=0;fillColor=#f8cecc;strokeColor=#b85450;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="495" width="1390" height="95" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lane_w10" value="" style="rounded=0;fillColor=#f5f5f5;strokeColor=#cccccc;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="605" width="1390" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lbl_wg0" value="WG0&#xa;W0-W3&#xa;Q load / O store" style="text;html=1;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="112" width="140" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lbl_wg1" value="WG1&#xa;W4-W7&#xa;KV gather" style="text;html=1;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;fontColor=#7f6000;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="212" width="140" height="65" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lbl_w9" value="W9&#xa;valid mask" style="text;html=1;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;fontColor=#5a3d69;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="306" width="140" height="58" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lbl_w8" value="W8 / CTA0&#xa;Tensor Core&#xa;QK / PV issue" style="text;html=1;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;fontColor=#1b4f8a;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="395" width="140" height="75" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lbl_wg3" value="WG3&#xa;W12-W15&#xa;softmax" style="text;html=1;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;fontColor=#8a2f2b;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="505" width="140" height="75" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lbl_w10" value="W10&#xa;CLC" style="text;html=1;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="610" width="140" height="60" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_qload" value="TMA load Q_t&#xa;global → smem.Q" style="rounded=1;fillColor=#ffffff;strokeColor=#999999;fontSize=11;align=center;" parent="1" vertex="1">
+                    <mxGeometry x="210" y="125" width="150" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_utccp" value="UTCCP&#xa;smem.Q → tmem.Q" style="rounded=1;fillColor=#ffffff;strokeColor=#999999;fontSize=11;align=center;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="390" y="125" width="165" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_tqfull" value="bar_tQ_full" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="590" y="128" width="95" height="38" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_ostore" value="after inner loop:&#xa;wait tOut/li, tmem.O → smem → TMA store" style="rounded=1;fillColor=#ffffff;strokeColor=#999999;fontSize=11;align=center;" parent="1" vertex="1">
+                    <mxGeometry x="1010" y="120" width="310" height="55" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_g0" value="G_0" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="210" y="225" width="105" height="38" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_g1" value="G_1" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="335" y="225" width="105" height="38" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_g2" value="G_2" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="460" y="225" width="105" height="38" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_g3" value="G_3" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="585" y="225" width="105" height="38" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_gn" value="... G_N-1" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;dashed=1;" parent="1" vertex="1">
+                    <mxGeometry x="1065" y="225" width="135" height="38" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_gnote" value="4-deep K[] ring: producer can run ahead; bandwidth-bound if one G consumes the whole II" style="text;html=1;fontSize=11;fontColor=#7f6000;align=left;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="720" y="225" width="330" height="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_mk0" value="MK_0" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="210" y="318" width="72" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_mk1" value="MK_1" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="302" y="318" width="72" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_mk2" value="MK_2" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="394" y="318" width="72" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_mkn" value="... MK_N-1" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;fontStyle=1;dashed=1;" parent="1" vertex="1">
+                    <mxGeometry x="1065" y="318" width="120" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_wait_tq" value="wait&#xa;tQ_full" style="rounded=0;fillColor=none;strokeColor=#6c8ebf;dashed=1;fontSize=10;fontColor=#1b4f8a;" parent="1" vertex="1">
+                    <mxGeometry x="210" y="410" width="80" height="42" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_qk0" value="QK_0" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="315" y="410" width="92" height="42" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_qk1" value="QK_1" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="430" y="410" width="92" height="42" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_pv0" value="PV_0" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="545" y="410" width="92" height="42" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_qk2" value="QK_2" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="660" y="410" width="92" height="42" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_pv1" value="PV_1" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="775" y="410" width="92" height="42" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_qkn" value="... QK_N-1 / PV_N-1" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;fontStyle=1;dashed=1;" parent="1" vertex="1">
+                    <mxGeometry x="1010" y="410" width="190" height="42" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_toutfull" value="bar_tOut_full" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;fillColor=#f5f5f5;strokeColor=#999999;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="1230" y="412" width="115" height="38" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_sm0" value="SM_0&#xa;SMa + SMlate" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="365" y="518" width="120" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_sm1" value="SM_1" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=11;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="515" y="518" width="100" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_sm2" value="SM_2" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=11;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="665" y="518" width="100" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_smn" value="... SM_N-1" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=11;fontStyle=1;dashed=1;" parent="1" vertex="1">
+                    <mxGeometry x="1010" y="518" width="125" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_li" value="reduce li&#xa;output_scale / LSE" style="rounded=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=10;align=center;" parent="1" vertex="1">
+                    <mxGeometry x="1160" y="515" width="150" height="50" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_lifull" value="bar_li_full" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="1328" y="520" width="90" height="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_clc_empty" value="wait&#xa;clc_empty" style="rounded=0;fillColor=none;strokeColor=#999999;dashed=1;fontSize=10;" parent="1" vertex="1">
+                    <mxGeometry x="210" y="620" width="90" height="36" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_clc" value="issue CLC query&#xa;for next tile" style="rounded=1;fillColor=#ffffff;strokeColor=#999999;fontSize=11;" parent="1" vertex="1">
+                    <mxGeometry x="325" y="615" width="150" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_clc_full" value="bar_clc_full" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;fillColor=#f5f5f5;strokeColor=#999999;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="510" y="620" width="105" height="36" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_clc_note" value="tile-boundary only; not in per-block numeric II unless topk is tiny" style="text;html=1;fontSize=11;fontColor=#666666;align=left;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="640" y="620" width="430" height="36" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_edge_tq_to_w8" value="Q ready" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=9;fontStyle=1;" parent="1" source="p1_tqfull" target="p1_wait_tq" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_edge_qk0_sm0" value="QK_done" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=9;" parent="1" source="p1_qk0" target="p1_sm0" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_edge_sm0_pv0" value="S_O_full" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b85450;fontSize=9;fontStyle=1;" parent="1" source="p1_sm0" target="p1_pv0" edge="1">
+                    <mxGeometry x="-0.0231" y="-9" relative="1" as="geometry">
+                        <mxPoint as="offset"/>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="p1_edge_g1_qk1" value="KV_full" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d79b00;fontSize=9;fontStyle=1;dashed=1;" parent="1" source="p1_g1" target="p1_qk1" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_edge_mk0_sm0" value="mask" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9673a6;fontSize=9;dashed=1;" parent="1" source="p1_mk0" target="p1_sm0" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_edge_tout_to_store" value="O ready" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#999999;fontSize=9;" parent="1" source="p1_toutfull" target="p1_ostore" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_edge_li_to_store" value="scale ready" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b85450;fontSize=9;" parent="1" source="p1_lifull" target="p1_ostore" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p1_note" value="Warmup/drain detail: code order is QK_0, QK_1, PV_0, QK_2, PV_1, ... ; steady state is QK_k ; PV_{k-1}.  qk_occ/pv_occ are W8 issue windows, not pure MMA duration." style="rounded=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;align=left;verticalAlign=middle;spacingLeft=8;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="710" width="1390" height="70" as="geometry"/>
+                </mxCell>
+            </root>
+        </mxGraphModel>
+    </diagram>
+    <diagram name="2 - W8 WG3 handshake" id="w8Wg3Handshake">
+        <mxGraphModel dx="2459" dy="615" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="900" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="p2_title" value="W8 ↔ WG3 handshake：两条 softmax recurrence 边如何卡住 TC" style="text;html=1;fontSize=20;fontStyle=1;align=left;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="20" width="1050" height="35" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_subtitle" value="W8 程序序：issue_P(k) → issue_O(k-1)。WG3 把 softmax 拆成 SMa（释放 P）和 SMlate（释放 S/O）。" style="text;html=1;fontSize=12;align=left;verticalAlign=middle;fontColor=#666666;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="55" width="1200" height="28" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_lane_w8" value="" style="rounded=0;fillColor=#dae8fc;strokeColor=#6c8ebf;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="120" width="1390" height="150" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_lane_wg3" value="" style="rounded=0;fillColor=#f8cecc;strokeColor=#b85450;" parent="1" vertex="1">
+                    <mxGeometry x="-150" y="320" width="1390" height="190" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_lane_prof" value="" style="rounded=0;fillColor=#f5f5f5;strokeColor=#cccccc;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="550" width="1390" height="115" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_lbl_w8" value="W8 / CTA0&#xa;TC issuer" style="text;html=1;fontSize=13;fontStyle=1;align=left;verticalAlign=middle;fontColor=#1b4f8a;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="155" width="130" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_lbl_wg3" value="WG3&#xa;softmax" style="text;html=1;fontSize=13;fontStyle=1;align=left;verticalAlign=middle;fontColor=#8a2f2b;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="375" width="130" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_lbl_prof" value="profiler&#xa;clock64 slots" style="text;html=1;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;fontColor=#666666;" parent="1" vertex="1">
+                    <mxGeometry x="45" y="570" width="130" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_wait_pempty_km1" value="wait&#xa;P_empty[k-1]" style="rounded=0;fillColor=none;strokeColor=#b85450;dashed=1;fontSize=10;fontColor=#8a2f2b;" parent="1" vertex="1">
+                    <mxGeometry x="205" y="165" width="105" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_wait_kv_k" value="wait&#xa;KV_full[k]" style="rounded=0;fillColor=none;strokeColor=#d79b00;dashed=1;fontSize=10;fontColor=#7f6000;" parent="1" vertex="1">
+                    <mxGeometry x="325" y="165" width="105" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_qk_k" value="ISSUE_P(k)&#xa;QK_k" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="455" y="155" width="120" height="65" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_wait_so_km1" value="wait&#xa;S_O_full[k-1]" style="rounded=0;fillColor=none;strokeColor=#b85450;dashed=1;fontSize=10;fontColor=#8a2f2b;" parent="1" vertex="1">
+                    <mxGeometry x="655" y="165" width="125" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_pv_km1" value="ISSUE_O(k-1)&#xa;PV_{k-1}" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="810" y="155" width="130" height="65" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_wait_pempty_k" value="wait&#xa;P_empty[k]" style="rounded=0;fillColor=none;strokeColor=#b85450;dashed=1;fontSize=10;fontColor=#8a2f2b;" parent="1" vertex="1">
+                    <mxGeometry x="1030" y="165" width="105" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_wait_kv_k1" value="wait&#xa;KV_full[k+1]" style="rounded=0;fillColor=none;strokeColor=#d79b00;dashed=1;fontSize=10;fontColor=#7f6000;" parent="1" vertex="1">
+                    <mxGeometry x="1150" y="165" width="110" height="45" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_qk_k1" value="ISSUE_P(k+1)&#xa;QK_{k+1}" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="1280" y="155" width="120" height="65" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_qkdone" value="wait QK_done[k]" style="rounded=0;fillColor=none;strokeColor=#6c8ebf;dashed=1;fontSize=10;fontColor=#1b4f8a;" parent="1" vertex="1">
+                    <mxGeometry x="465" y="345" width="115" height="35" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_sma" value="SMa_k&#xa;tmem P load&#xa;mask + reduce" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=11;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="595" y="335" width="145" height="65" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_pempty" value="bar_P_empty[k]" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="760" y="348" width="120" height="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_sma_tail" value="rowmax&#xa;exp2 + li update" style="rounded=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=10;" parent="1" vertex="1">
+                    <mxGeometry x="900" y="335" width="130" height="65" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_svdone" value="wait SV_done[k-1]" style="rounded=0;fillColor=none;strokeColor=#82b366;dashed=1;fontSize=10;fontColor=#4d7d38;" parent="1" vertex="1">
+                    <mxGeometry x="645" y="430" width="130" height="35" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_smlate" value="SMlate_k&#xa;store S_k&#xa;optional rescale_O" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=11;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="800" y="420" width="160" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_sofull" value="bar_S_O_full[k]" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="985" y="435" width="130" height="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_e_qkdone" value="QK_done" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=9;fontStyle=1;" parent="1" source="p2_qk_k" target="p2_qkdone" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_e_pempty" value="env1: frees P tmem" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b85450;strokeWidth=2;fontSize=10;fontStyle=1;fontColor=#8a2f2b;" parent="1" source="p2_pempty" target="p2_wait_pempty_k" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_e_svdone" value="SV_done" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#82b366;fontSize=9;fontStyle=1;" parent="1" source="p2_pv_km1" target="p2_svdone" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_e_sofull" value="env3: S ready + O rescaled" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b85450;strokeWidth=2;fontSize=10;fontStyle=1;fontColor=#8a2f2b;" parent="1" source="p2_sofull" target="p2_wait_so_km1" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_e_kvempty" value="PV releases KV slot" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d79b00;fontSize=9;dashed=1;" parent="1" source="p2_pv_km1" target="p2_wait_kv_k1" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_prof_issuep" value="ISSUE_P[k]" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="455" y="580" width="120" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_prof_qkdone" value="QK_DONE[k]" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="595" y="580" width="125" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_prof_pempty" value="P_EMPTY[k]" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="740" y="580" width="115" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_prof_issueo" value="ISSUE_O[k-1]" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="810" y="625" width="130" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_prof_svdone" value="SV_DONE[k]" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="960" y="580" width="115" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_prof_sofull" value="S_O_FULL[k]" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="1095" y="580" width="125" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_prof_issuep1" value="ISSUE_P[k+1]" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=10;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="1280" y="580" width="120" height="32" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_formula1" value="T_SMa = P_EMPTY[k] - QK_DONE[k]&#xa;slack1 = ISSUE_P[k+1] - P_EMPTY[k]" style="rounded=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;align=left;verticalAlign=middle;spacingLeft=8;" parent="1" vertex="1">
+                    <mxGeometry x="210" y="705" width="385" height="58" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_formula2" value="T_SMlate = S_O_FULL[k] - SV_DONE[k]&#xa;slack3 = ISSUE_O[k] - S_O_FULL[k]" style="rounded=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;align=left;verticalAlign=middle;spacingLeft=8;" parent="1" vertex="1">
+                    <mxGeometry x="620" y="705" width="405" height="58" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_formula3" value="II[k] = ISSUE_P[k+1] - ISSUE_P[k]&#xa;T_KV = ISSUE_P[k] - KV_WAIT[k]" style="rounded=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;align=left;verticalAlign=middle;spacingLeft=8;" parent="1" vertex="1">
+                    <mxGeometry x="1050" y="705" width="350" height="58" as="geometry"/>
+                </mxCell>
+                <mxCell id="p2_note" value="Interpretation: if P_empty is late, next QK stalls (env1). If S_O_full is late, PV stalls (env3, usually rescale_O). If KV_full is late, QK stalls before ISSUE_P (env2 / memory)." style="rounded=1;fillColor=#f5f5f5;strokeColor=#cccccc;fontSize=12;align=left;verticalAlign=middle;spacingLeft=8;" parent="1" vertex="1">
+                    <mxGeometry x="30" y="805" width="1390" height="60" as="geometry"/>
+                </mxCell>
+            </root>
+        </mxGraphModel>
+    </diagram>
+    <diagram name="3 - Rings and bottleneck signatures" id="ringsAndBottlenecks">
+        <mxGraphModel dx="1500" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="900" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="p3_title" value="Producer rings and bottleneck signatures" style="text;html=1;fontSize=20;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+                    <mxGeometry x="30" y="20" width="900" height="35" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_subtitle" value="KV ring 的 /4 只藏 latency，不藏 bandwidth；不同瓶颈在 W8 时间线上对应不同 wait barrier。" style="text;html=1;fontSize=12;align=left;verticalAlign=middle;fontColor=#666666;" vertex="1" parent="1">
+                    <mxGeometry x="30" y="55" width="1200" height="28" as="geometry"/>
+                </mxCell>
+                <!-- KV ring -->
+                <mxCell id="p3_kv_title" value="KV gather ring: NUM_K_BUFS = 4" style="text;html=1;fontSize=16;fontStyle=1;align=left;verticalAlign=middle;fontColor=#7f6000;" vertex="1" parent="1">
+                    <mxGeometry x="40" y="105" width="480" height="30" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_slot0" value="slot 0&#xa;k, k+4, k+8" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+                    <mxGeometry x="70" y="170" width="145" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_slot1" value="slot 1&#xa;k+1, k+5" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+                    <mxGeometry x="300" y="170" width="145" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_slot2" value="slot 2&#xa;k+2, k+6" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+                    <mxGeometry x="300" y="300" width="145" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_slot3" value="slot 3&#xa;k+3, k+7" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+                    <mxGeometry x="70" y="300" width="145" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_ring_e01" value="rs.update" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d79b00;fontSize=9;" edge="1" parent="1" source="p3_slot0" target="p3_slot1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_ring_e12" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d79b00;fontSize=9;" edge="1" parent="1" source="p3_slot1" target="p3_slot2">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_ring_e23" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d79b00;fontSize=9;" edge="1" parent="1" source="p3_slot2" target="p3_slot3">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_ring_e30" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d79b00;fontSize=9;" edge="1" parent="1" source="p3_slot3" target="p3_slot0">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_lifecycle" value="G_k fills slot → QK_k reads K → PV_k reads V → W8 arrives KV_empty[k%4] → G_{k+4} reuses slot" style="rounded=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;align=left;verticalAlign=middle;spacingLeft=8;" vertex="1" parent="1">
+                    <mxGeometry x="40" y="420" width="570" height="60" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_mem_note" value="Latency recurrence: (T_G_latency + T_QK + T_PV) / 4&#xa;Bandwidth resource: T_gather = 64KB / BW_eff_per_cluster. Prefetch depth does not divide bandwidth." style="rounded=1;fillColor=#ffffff;strokeColor=#d79b00;fontSize=12;align=left;verticalAlign=middle;spacingLeft=8;" vertex="1" parent="1">
+                    <mxGeometry x="40" y="500" width="570" height="75" as="geometry"/>
+                </mxCell>
+                <!-- mask ring -->
+                <mxCell id="p3_mask_title" value="W9 valid-mask ring" style="text;html=1;fontSize=16;fontStyle=1;align=left;verticalAlign=middle;fontColor=#5a3d69;" vertex="1" parent="1">
+                    <mxGeometry x="690" y="105" width="360" height="30" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_mk" value="W9: MK_k&#xa;load indices + make mask" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+                    <mxGeometry x="700" y="165" width="180" height="62" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_mask_full" value="bar_valid_coord_scales_full[k%4]" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;fontStyle=1;" vertex="1" parent="1">
+                    <mxGeometry x="930" y="172" width="190" height="48" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_sm_consume" value="WG3: consume mask&#xa;during retrieve P" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+                    <mxGeometry x="1170" y="165" width="170" height="62" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_mask_empty" value="bar_valid_coord_scales_empty[k%4]" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;fillColor=#ffffff;strokeColor=#9673a6;fontSize=10;fontStyle=1;" vertex="1" parent="1">
+                    <mxGeometry x="930" y="282" width="190" height="48" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_mask_e1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9673a6;fontSize=9;" edge="1" parent="1" source="p3_mk" target="p3_mask_full">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_mask_e2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9673a6;fontSize=9;" edge="1" parent="1" source="p3_mask_full" target="p3_sm_consume">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_mask_e3" value="slot reused" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9673a6;fontSize=9;dashed=1;" edge="1" parent="1" source="p3_sm_consume" target="p3_mask_empty">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_mask_e4" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9673a6;fontSize=9;dashed=1;" edge="1" parent="1" source="p3_mask_empty" target="p3_mk">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <!-- bottleneck signatures -->
+                <mxCell id="p3_sig_title" value="Bottleneck signatures on W8 timeline" style="text;html=1;fontSize=16;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+                    <mxGeometry x="690" y="390" width="520" height="30" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_sig_a" value="A. TC / W8 step bound&#xa;[QK_k][PV_{k-1}][QK_{k+1}][PV_k]&#xa;KV_full / P_empty / S_O_full all arrive early" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;align=left;verticalAlign=middle;spacingLeft=8;" vertex="1" parent="1">
+                    <mxGeometry x="700" y="440" width="620" height="78" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_sig_b" value="B. Softmax recurrence bound&#xa;[QK_k][PV_{k-1}] ... wait P_empty or S_O_full ... [QK_{k+1}]&#xa;rescale_O high-frequency usually delays S_O_full before PV" style="rounded=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=12;align=left;verticalAlign=middle;spacingLeft=8;" vertex="1" parent="1">
+                    <mxGeometry x="700" y="535" width="620" height="82" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_sig_c" value="C. KV / memory bound&#xa;[long G_k bandwidth step] → W8 waits KV_full before QK&#xa;WG3 has large slack; Thor large s_kv matches this signature" style="rounded=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;align=left;verticalAlign=middle;spacingLeft=8;" vertex="1" parent="1">
+                    <mxGeometry x="700" y="635" width="620" height="82" as="geometry"/>
+                </mxCell>
+                <mxCell id="p3_model" value="Integrated model reminder: II = max(T_TC_step, T_mem_step, T_index_mask, T_QK_path + T_SMa, T_PV_path + T_SMlate, T_PV_path + T_SMb, (T_G_latency + T_QK_path + T_PV_path)/4)" style="rounded=1;fillColor=#f5f5f5;strokeColor=#cccccc;fontSize=12;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=8;" vertex="1" parent="1">
+                    <mxGeometry x="40" y="785" width="1280" height="60" as="geometry"/>
+                </mxCell>
+            </root>
+        </mxGraphModel>
+    </diagram>
+</mxfile>

@@ -124,13 +124,16 @@ qload_utccp_stage_kernel(unsigned long long* out, const __grid_constant__ CUtens
 }
 
 int main(int argc, char** argv) {
-    int n_iters = (argc > 1) ? atoi(argv[1]) : 2000;
     using namespace stageharness;
+    int n_iters = int_arg(argc, argv, 2000);
+    bool js = has_flag(argc, argv, "--json");
     size_t smem = sizeof(SMP);
-    printf("# Q-load + UTCCP stage ukernel | device=%s | smem=%zu B | tmem=512 cols | cluster=2 CTA\n",
-           device_name(), smem);
-    printf("# H_Q=%d D_Q=%d S_Q=%d ; TMA=SM100_TMA_2SM_LOAD_5D_NOSPLIT ; UTCCP=SM100_UTCCP_128dp256bit_2cta\n",
-           H_Q, D_Q, S_Q);
+    if (!js) {
+        printf("# Q-load + UTCCP stage ukernel | device=%s | smem=%zu B | tmem=512 cols | cluster=2 CTA\n",
+               device_name(), smem);
+        printf("# H_Q=%d D_Q=%d S_Q=%d ; TMA=SM100_TMA_2SM_LOAD_5D_NOSPLIT ; UTCCP=SM100_UTCCP_128dp256bit_2cta\n",
+               H_Q, D_Q, S_Q);
+    }
 
     // global Q buffer: [S_Q, H_Q, D_Q] bf16, contiguous
     size_t qn = (size_t)S_Q * H_Q * D_Q;
@@ -152,9 +155,11 @@ int main(int argc, char** argv) {
     cudaMemcpy(d, h, sizeof(h), cudaMemcpyHostToDevice);
     launch_cluster(qload_utccp_stage_kernel, 1, Kernel::NUM_THREADS, smem, d, tmap, n_iters, (int)SOLO);
     cudaMemcpy(h, d, sizeof(h), cudaMemcpyDeviceToHost);
-    printf("TMA-load   : %4llu cyc   [issue -> bar_sQ_full ; one %dx%d Q tile, rotating s_q_idx]\n",
-           h[0], H_Q, D_Q);
-    printf("UTCCP      : %4llu cyc   [issue -> bar_tQ_full ; smem.Q -> tmem (4x4 tcgen05.cp) + commit]\n", h[1]);
+    if (js) printf("{\"stage\":\"qload_utccp\",\"tma_load\":%llu,\"utccp\":%llu}\n", h[0], h[1]);
+    else {
+        printf("TMA-load   : %4llu cyc   [issue -> bar_sQ_full ; one %dx%d Q tile, rotating s_q_idx]\n", h[0], H_Q, D_Q);
+        printf("UTCCP      : %4llu cyc   [issue -> bar_tQ_full ; smem.Q -> tmem (4x4 tcgen05.cp) + commit]\n", h[1]);
+    }
     cudaFree(d); cudaFree(dq);
     return 0;
 }

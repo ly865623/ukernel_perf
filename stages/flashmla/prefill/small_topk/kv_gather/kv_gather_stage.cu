@@ -5,8 +5,9 @@
 //   * 4 elected threads (warps 4..7) each issue 16x ku::tma_gather4_cta_group_2<true>(
 //       &tensor_map_kv, bar_KV_full, smem.K + ..., col_idx, int4 row_idxs, cache_hint)
 //     -> 64 gather4 / CTA, both CTAs target cta0's barrier (USE_CTA0_MBAR).
-//   * completion: bar_KV_full.arrive_and_expect_tx(B_TOPK*D_K*2) + wait  (this expect_tx is
-//     done by the QK-MMA warp in the full kernel; here it's folded in to time the gather).
+//   * completion: bar_KV_full.arrive_and_expect_tx(B_TOPK*D_K*2) + wait. SOLO folds this
+//     into WG1 to time the gather primitive; XWARP moves expect_tx/wait to W8, matching the
+//     source kernel's cross-WG consumer-visible bar_KV_full path.
 //
 // tensor_map_kv = exact prefill make_tensor_map({D_QK, s_kv}, {stride*2}, {64,1}, ...). The KV
 // rows gathered are spread across the [s_kv, 512] buffer and rotated per tile, so each tile
@@ -15,6 +16,8 @@
 //
 // Measures (clock64 cycles, cta0):
 //   KV-gather  : expect_tx + 64x2 gather4 -> bar_KV_full  [B_TOPK x D_K bf16 by index, HBM/L2]
+//   W8-KV-wait : W8 wait on bar_KV_full after WG1 has issued all gather4 ops; this captures
+//                the cross-WG visible TMA tail/wakeup that leaks into ISSUE_P.
 //
 // Platforms: B200 (sm_100a), Thor (sm_110a), other b200-like sm_10x/11x via the Makefile ARCH.
 // ===========================================================================
@@ -43,7 +46,7 @@ static constexpr int S_KV   = 16384;           // global KV rows (gather spread)
 static constexpr int NUM_ROWS_PER_THREAD = B_TOPK / 4;  // 16
 using SMP = Kernel::SharedMemoryPlan;
 
-enum Mode { SOLO = 0 };
+enum Mode { SOLO = 0, XWARP = 1 };
 
 __global__ void __launch_bounds__(Kernel::NUM_THREADS, 1, 2)
 kv_gather_stage_kernel(unsigned long long* out, const __grid_constant__ CUtensorMap tmap,
@@ -62,7 +65,9 @@ kv_gather_stage_kernel(unsigned long long* out, const __grid_constant__ CUtensor
     ku::barrier_cluster_wait_acquire();
 
     const bool gather_thread = (warp_idx >= 4 && warp_idx < 8 && elect_one_sync());  // 4 thr / cta
-    const bool timer = (cta_idx == 0 && warp_idx == 4 && elect_one_sync());
+    const bool wg1_timer = (cta_idx == 0 && warp_idx == 4 && elect_one_sync());
+    const bool w8_timer = (cta_idx == 0 && warp_idx == 8 && elect_one_sync());
+    const bool timer = (mode == SOLO) ? wg1_timer : w8_timer;
     int64_t cache_hint = ku::create_simple_cache_policy<ku::CacheHint::EVICT_LAST>();
 
     unsigned long long sum = 0;
@@ -73,7 +78,7 @@ kv_gather_stage_kernel(unsigned long long* out, const __grid_constant__ CUtensor
         ku::barrier_cluster_arrive_relaxed();   // expect_tx visible before any gather completes
         ku::barrier_cluster_wait_acquire();
 
-        unsigned long long t0 = timer ? stageharness::clk() : 0;
+        unsigned long long t0 = (mode == SOLO && timer) ? stageharness::clk() : 0;
         if (gather_thread) {
             // synthesize 16 row indices spread across s_kv, rotated per tile (valid, fresh rows)
             int cur_indices[NUM_ROWS_PER_THREAD];
@@ -98,6 +103,11 @@ kv_gather_stage_kernel(unsigned long long* out, const __grid_constant__ CUtensor
                 }
             }
         }
+        if (mode == XWARP) {
+            ku::barrier_cluster_arrive_relaxed(); // all gather4 issue instructions have retired
+            ku::barrier_cluster_wait_acquire();
+            if (timer) t0 = stageharness::clk();
+        }
         if (timer) {
             smem.bar_KV_full[0].wait(ph); ph ^= 1;
             if (it >= 4) sum += stageharness::clk() - t0;
@@ -116,12 +126,15 @@ kv_gather_stage_kernel(unsigned long long* out, const __grid_constant__ CUtensor
 }
 
 int main(int argc, char** argv) {
-    int n_iters = (argc > 1) ? atoi(argv[1]) : 2000;
     using namespace stageharness;
+    int n_iters = int_arg(argc, argv, 2000);
+    bool js = has_flag(argc, argv, "--json");
     size_t smem = sizeof(SMP);
-    printf("# KV-gather stage ukernel | device=%s | smem=%zu B | cluster=2 CTA\n", device_name(), smem);
-    printf("# B_TOPK=%d D_K=%d S_KV=%d ; 64x2 ku::tma_gather4_cta_group_2 -> smem.K ; expect_tx=%d B\n",
-           B_TOPK, D_K, S_KV, (int)(B_TOPK*D_K*sizeof(bf16)));
+    if (!js) {
+        printf("# KV-gather stage ukernel | device=%s | smem=%zu B | cluster=2 CTA\n", device_name(), smem);
+        printf("# B_TOPK=%d D_K=%d S_KV=%d ; 64x2 ku::tma_gather4_cta_group_2 -> smem.K ; expect_tx=%d B\n",
+               B_TOPK, D_K, S_KV, (int)(B_TOPK*D_K*sizeof(bf16)));
+    }
 
     size_t kvn = (size_t)S_KV * D_QK;
     bf16* dkv; SH_CUDA_CHECK(cudaMalloc(&dkv, kvn * sizeof(bf16)));
@@ -138,12 +151,23 @@ int main(int argc, char** argv) {
 
     double ghz = calibrate_ghz();
     unsigned long long* d; SH_CUDA_CHECK(cudaMalloc(&d, 8 * sizeof(unsigned long long)));
-    unsigned long long h[8] = {0};
-    cudaMemcpy(d, h, sizeof(h), cudaMemcpyHostToDevice);
-    launch_cluster(kv_gather_stage_kernel, 1, Kernel::NUM_THREADS, smem, d, tmap, n_iters, (int)SOLO);
-    cudaMemcpy(h, d, sizeof(h), cudaMemcpyDeviceToHost);
-    printf("KV-gather  : %4llu cyc/tile   [expect_tx + 64x2 gather4 -> bar_KV_full ; %dx%d bf16 by index]\n",
-           h[0], B_TOPK, D_K);
+    auto run = [&](Mode mode) {
+        unsigned long long h[8] = {0};
+        cudaMemcpy(d, h, sizeof(h), cudaMemcpyHostToDevice);
+        launch_cluster(kv_gather_stage_kernel, 1, Kernel::NUM_THREADS, smem, d, tmap, n_iters, (int)mode);
+        cudaMemcpy(h, d, sizeof(h), cudaMemcpyDeviceToHost);
+        return h[0];
+    };
+    unsigned long long gather = run(SOLO);
+    unsigned long long w8_kv_wait = run(XWARP);
+    if (js) printf("{\"stage\":\"kv_gather\",\"gather\":%llu,\"w8_kv_wait\":%llu}\n",
+                   gather, w8_kv_wait);
+    else {
+        printf("KV-gather  : %4llu cyc/tile   [expect_tx + 64x2 gather4 -> bar_KV_full ; %dx%d bf16 by index]\n",
+               gather, B_TOPK, D_K);
+        printf("W8-KV-wait: %4llu cyc         [W8 waits bar_KV_full after WG1 gather4 issue]\n",
+               w8_kv_wait);
+    }
     cudaFree(d); cudaFree(dkv);
     return 0;
 }

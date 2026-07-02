@@ -132,20 +132,25 @@ softmax_stage_kernel(unsigned long long* out, int n_iters, int mode) {
 
         const bool force_rescale = (mode == RESCALE);
         float mi = Kernel::MAX_INIT_VAL, li = 0.0f, real_mi = -CUDART_INF_F;
-        unsigned long long t0 = 0;
+        unsigned long long t0 = 0, sm_a = 0, sm_tail = 0, sm_late = 0;   // T_SMa / mid-tail / T_SMlate
 
         for (int k = 0; k < n_iters; k++) {
             if (prof_rec && k == 1) t0 = stageharness::clk();   // skip tile 0 (warmup / no rescale)
 
-            // --- retrieve P from tmem, mask, cluster-reduce, free P ---
+            // --- T_SMa: like the real kernel, ends at bar_P_empty.arrive (= P_EMPTY) which fires
+            //     INSIDE retrieve right after the tmem_ld of P (before the P_exchange reduce). So we
+            //     stamp the end-time in the arrival lambda, not after retrieve returns. Matches
+            //     in-kernel T_SMa = P_EMPTY - QK_DONE (the reduce happens after P is freed). ---
+            unsigned long long _ta = prof_rec ? stageharness::clk() : 0, _ta_end = 0;
             float p[NUM_ELEMS_PER_THREAD];
             ku::tcgen05_after_thread_sync();
             sm100::retrieve_mask_and_reduce_p<
                 NUM_ELEMS_PER_THREAD, tmem_cols::P,
                 barrier_ids::WG2_WARP02_SYNC, barrier_ids::WG2_WARP13_SYNC, false>(
                 smem.is_k_valid[0], local_warp_idx, lane_idx,
-                [&]() { smem.bar_P_empty.arrive(0u); },
+                [&]() { if (prof_rec) _ta_end = stageharness::clk(); smem.bar_P_empty.arrive(0u); },
                 smem.P_exchange, p);
+            if (prof_rec && k >= 1) sm_a += _ta_end - _ta;
 
             // --- rowwise max ---
             float cur_pi_max = sm100::get_max<NUM_ELEMS_PER_THREAD>(p) * SM_SCALE;
@@ -166,7 +171,9 @@ softmax_stage_kernel(unsigned long long* out, int n_iters, int mode) {
             float cur_sum = sm100::get_s_from_p<NUM_ELEMS_PER_THREAD>(s, p, SM_SCALE, new_max);
             li = fmaf(li, scale_for_old, cur_sum);
 
-            // --- store S ---
+            // --- T_SMlate: store S + rescale_O -> bar_S_O_full ---
+            unsigned long long _tl = prof_rec ? stageharness::clk() : 0;
+            if (prof_rec && k >= 1) sm_tail += _tl - _ta_end;
             CUTE_UNROLL
             for (int i = 0; i < NUM_ELEMS_PER_THREAD / 8; ++i)
                 ku::st_shared(sS_base + i * 8 * (H_Q/2), *(__int128_t*)(s + i * 4));
@@ -179,11 +186,15 @@ softmax_stage_kernel(unsigned long long* out, int n_iters, int mode) {
             }
             fence_view_async_shared();
             smem.bar_S_O_full.arrive(0u);
+            if (prof_rec && k >= 1) sm_late += stageharness::clk() - _tl;
         }
         if (prof_rec) {
             unsigned long long dt = stageharness::clk() - t0;
             out[0] = dt / (unsigned)(n_iters - 1);
             out[1] = out[0];
+            out[2] = sm_a / (unsigned)(n_iters - 1);      // T_SMa  (retrieve -> bar_P_empty)
+            out[3] = sm_late / (unsigned)(n_iters - 1);   // T_SMlate (store S + rescale -> bar_S_O_full)
+            out[4] = sm_tail / (unsigned)(n_iters - 1);   // P_empty -> SMlate start (retrieve tail + max/exp)
             if (mode == STEADY_CONTEND) { g_stop = 1; __threadfence(); }
         }
     } else if (mode == STEADY_CONTEND) {
@@ -199,30 +210,50 @@ softmax_stage_kernel(unsigned long long* out, int n_iters, int mode) {
 }
 
 int main(int argc, char** argv) {
-    int n_iters = (argc > 1) ? atoi(argv[1]) : 2000;
     using namespace stageharness;
+    int n_iters = int_arg(argc, argv, 2000);
+    bool js = has_flag(argc, argv, "--json");
     size_t smem = sizeof(SMP);
-    printf("# softmax stage ukernel | device=%s | smem=%zu B (sizeof SharedMemoryPlan) | tmem=512 cols | cluster=2 CTA\n",
-           device_name(), smem);
-    printf("# WG3 Scale&Exp body: retrieve_mask_and_reduce_p + get_max + get_s_from_p + [rescale_O] ; B_TOPK=%d\n", B_TOPK);
+    if (!js) {
+        printf("# softmax stage ukernel | device=%s | smem=%zu B (sizeof SharedMemoryPlan) | tmem=512 cols | cluster=2 CTA\n",
+               device_name(), smem);
+        printf("# WG3 Scale&Exp body: retrieve_mask_and_reduce_p + get_max + get_s_from_p + [rescale_O] ; B_TOPK=%d\n", B_TOPK);
+    }
 
     double ghz = calibrate_ghz();
-    unsigned long long* d; SH_CUDA_CHECK(cudaMalloc(&d, 8 * sizeof(unsigned long long)));
+    unsigned long long* d; SH_CUDA_CHECK(cudaMalloc(&d, 10 * sizeof(unsigned long long)));
+    unsigned long long hh[10];
     auto run = [&](Mode m) -> unsigned long long {
-        unsigned long long h[2] = {0, 0}; cudaMemcpy(d, h, sizeof(h), cudaMemcpyHostToDevice);
+        unsigned long long z[10] = {0}; cudaMemcpy(d, z, sizeof(z), cudaMemcpyHostToDevice);
         int zero = 0; SH_CUDA_CHECK(cudaMemcpyToSymbol(g_stop, &zero, sizeof(int)));
         launch_cluster(softmax_stage_kernel, 1, Kernel::NUM_THREADS, smem, d, n_iters, (int)m);
-        cudaMemcpy(h, d, sizeof(h), cudaMemcpyDeviceToHost);
-        return h[0];
+        cudaMemcpy(hh, d, sizeof(hh), cudaMemcpyDeviceToHost);
+        return hh[0];
     };
 
     unsigned long long steady = run(STEADY);
-    printf("softmax (steady)      : %4llu cyc/tile   [retrieve+reduce+exp, no rescale -- common path]\n", steady);
+    unsigned long long t_sma = hh[2], t_smlate_base = hh[3], t_smtail_base = hh[4];   // sub-segments from STEADY
     unsigned long long resc = run(RESCALE);
-    printf("softmax (+rescale_O)  : %4llu cyc/tile   [rescale_O every tile -> rescale_O ~= %lld cyc]\n",
-           resc, (long long)resc - (long long)steady);
+    unsigned long long t_smlate_rsc = hh[3];                   // T_SMlate with rescale_O
+    unsigned long long t_smtail_rsc = hh[4];
     unsigned long long cont = run(STEADY_CONTEND);
-    printf("softmax (+contention) : %4llu cyc/tile   [steady + other warps hammer smem]\n", cont);
+    unsigned long long t_sma_cont = hh[2], t_smlate_cont = hh[3], t_smtail_cont = hh[4];
+    if (js) {
+        printf("{\"stage\":\"softmax\",\"steady\":%llu,\"rescale\":%llu,\"rescale_O\":%lld,\"contended\":%llu,"
+               "\"t_sma\":%llu,\"t_smtail_base\":%llu,\"t_smlate_base\":%llu,"
+               "\"t_smtail_rsc\":%llu,\"t_smlate_rsc\":%llu,"
+               "\"t_sma_cont\":%llu,\"t_smtail_cont\":%llu,\"t_smlate_cont\":%llu}\n",
+               steady, resc, (long long)resc - (long long)steady, cont,
+               t_sma, t_smtail_base, t_smlate_base, t_smtail_rsc, t_smlate_rsc,
+               t_sma_cont, t_smtail_cont, t_smlate_cont);
+    } else {
+        printf("softmax (steady)      : %4llu cyc/tile   [retrieve+reduce+exp, no rescale -- common path]\n", steady);
+        printf("softmax (+rescale_O)  : %4llu cyc/tile   [rescale_O every tile -> rescale_O ~= %lld cyc]\n",
+               resc, (long long)resc - (long long)steady);
+        printf("softmax (+contention) : %4llu cyc/tile   [steady + other warps hammer smem]\n", cont);
+        printf("softmax segments      : SMa=%llu SMtail=%llu SMlate=%llu | contended SMa=%llu SMtail=%llu SMlate=%llu cyc\n",
+               t_sma, t_smtail_base, t_smlate_base, t_sma_cont, t_smtail_cont, t_smlate_cont);
+    }
     cudaFree(d);
     return 0;
 }

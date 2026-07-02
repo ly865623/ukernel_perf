@@ -43,7 +43,13 @@ def _run(cmd):
 
 
 def _smi(query):
-    r = _run(["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"])
+    # Target a specific GPU when UKERNEL_GPU is set (multi-GPU boxes where only one is
+    # locked); otherwise query the first GPU (single-GPU default). Thor uses devfreq, not this.
+    cmd = ["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"]
+    g = os.environ.get("UKERNEL_GPU")
+    if g not in (None, ""):
+        cmd += ["-i", str(g)]
+    r = _run(cmd)
     return r.stdout.strip().splitlines()[0].strip() if r.returncode == 0 and r.stdout.strip() else None
 
 

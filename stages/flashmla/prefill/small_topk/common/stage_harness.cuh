@@ -7,12 +7,25 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <cuda_runtime.h>
 
 namespace stageharness {
 
 __device__ __forceinline__ unsigned long long clk() {
     unsigned long long t; asm volatile("mov.u64 %0, %%clock64;" : "=l"(t)); return t;
+}
+
+// --- CLI helpers: each stage prints a human table normally, and a single
+// machine-readable JSON line when run with --json (consumed by measure_stages.py). ---
+inline bool has_flag(int argc, char** argv, const char* f) {
+    for (int i = 1; i < argc; ++i) if (!strcmp(argv[i], f)) return true;
+    return false;
+}
+// first strictly-positive integer arg (so `--json` doesn't get parsed as n_iters).
+inline int int_arg(int argc, char** argv, int def) {
+    for (int i = 1; i < argc; ++i) { int v = atoi(argv[i]); if (v > 0) return v; }
+    return def;
 }
 
 #define SH_CUDA_CHECK(x) do { cudaError_t e_ = (x); if (e_) { \

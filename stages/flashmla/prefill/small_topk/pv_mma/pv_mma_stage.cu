@@ -15,7 +15,9 @@
 // Modes (clock64 cycles):
 //   THRU          : back-to-back PV to 2 rotating O accumulators -> TC throughput / occupancy.
 //   XWARP         : producer->consumer observed latency (faithful handoff), isolated.
-//   XWARP_CONTEND : same, while other warps hammer smem -> ~real-kernel obs_PV (~1346).
+//   XWARP_ENV     : same, with the real full WG3 consumer path: warps 12..15 in both CTAs
+//                   wait SV_done and arrive S_O_full. SMlate itself is measured by softmax.
+//   XWARP_SRC_ENV : XWARP_ENV plus finite source-role background from WG1/W9.
 //
 // Platforms: B200 (sm_100a), Thor (sm_110a), other b200-like sm_10x/11x via the Makefile ARCH.
 // ===========================================================================
@@ -44,38 +46,61 @@ using SMP        = Kernel::SharedMemoryPlan;
 using tmem_cols  = Kernel::tmem_cols;
 using TiledMMA_O = Kernel::TiledMMA_O;
 
-enum Mode { THRU = 0, XWARP = 1, XWARP_CONTEND = 2 };
-
-__device__ volatile int g_stop;
-
-__device__ __forceinline__ void contend_smem(SMP& smem) {
-    float* sp = (float*)smem.P_exchange;          // 4 x 1024 floats = 16 KB (all banks)
-    constexpr int N = 4096;
-    int idx = threadIdx.x & (N - 1);
-    while (g_stop == 0) {
-        float acc = 0.0f;
-        #pragma unroll
-        for (int j = 0; j < 16; j++) acc += sp[(idx + j * 257) & (N - 1)];
-        sp[idx] = acc;
-    }
-}
+enum Mode { THRU = 0, XWARP = 1, XWARP_ENV = 2, XWARP_SRC_ENV = 3 };
 
 // PV accumulator O is 256 tmem cols (tmem_cols::O = 0..256). For throughput, rotate 2 independent
 // 256-col accumulators: O slot at 0, and the (PV-unused) Q+P region at 256..512.
 __device__ __forceinline__ int acc_col(int slot) { return slot == 0 ? 0 : 256; }
+
+__device__ __forceinline__ void source_env_smem(SMP& smem, int n_iters,
+                                                int warp_idx, int lane_idx) {
+    volatile uint32_t* k_words = reinterpret_cast<volatile uint32_t*>(smem.K[0].data());
+    volatile uint32_t* valid_words = reinterpret_cast<volatile uint32_t*>(smem.is_k_valid[0]);
+    constexpr int K_WORDS = (B_TOPK * D_V * (int)sizeof(bf16)) / (int)sizeof(uint32_t);
+    constexpr int SCALE = 4;
+    const int base = (warp_idx * 97 + lane_idx * 13) & (K_WORDS - 1);
+    uint32_t acc = 0x9e3779b9u ^ (uint32_t)(warp_idx * 0x45d9f3bu + lane_idx);
+
+    CUTE_NO_UNROLL
+    for (int it = 0; it < n_iters * SCALE; ++it) {
+        if (warp_idx >= 4 && warp_idx < 8 && elect_one_sync()) {
+            #pragma unroll
+            for (int j = 0; j < 16; ++j) {
+                int off = (base + it * 131 + j * 257) & (K_WORDS - 1);
+                acc ^= k_words[off] + (uint32_t)j;
+                k_words[off] = acc;
+            }
+        } else if (warp_idx == 9) {
+            valid_words[lane_idx & 31] = 0xffffffffu ^ ((uint32_t)it << (lane_idx & 7));
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                int off = (base + it * 67 + j * 521) & (K_WORDS - 1);
+                acc += k_words[off];
+            }
+        } else if (warp_idx == 10 && elect_one_sync()) {
+            acc ^= valid_words[it & 31];
+            valid_words[(it + 16) & 31] = acc;
+        }
+    }
+}
 
 __global__ void __launch_bounds__(Kernel::NUM_THREADS, 1, 2)
 pv_mma_stage_kernel(unsigned long long* out, int n_iters, int mode) {
 #ifdef KERUTILS_ENABLE_SM100A
     extern __shared__ char wksp[];
     SMP& smem = *reinterpret_cast<SMP*>(wksp);
-    const int warp_idx = cutlass::canonical_warp_idx_sync();
-    const int cta_idx  = block_id_in_cluster().x;
+    const int warp_idx         = cutlass::canonical_warp_idx_sync();
+    const int warpgroup_idx    = warp_idx / 4;
+    const int idx_in_warpgroup = threadIdx.x % 128;
+    const int lane_idx         = threadIdx.x % 32;
+    const int cta_idx          = block_id_in_cluster().x;
+    const bool wg3_env         = (mode == XWARP_ENV || mode == XWARP_SRC_ENV);
+    const bool src_env         = (mode == XWARP_SRC_ENV);
 
     // --- faithful resource setup: barrier init + 512-col 2-SM tmem alloc ---
     if (warp_idx == 1 && elect_one_sync()) {
         smem.bar_SV_done.init(1);     // arrived by the PV MMA's tcgen05.commit
-        smem.bar_S_O_full.init(1);    // arrived by the consumer (frees O for the next PV)
+        smem.bar_S_O_full.init(wg3_env ? 256 : 1); // full WG3 in env, one warp stand-in otherwise
         fence_barrier_init();
     } else if (warp_idx == 2) {
         cute::TMEM::Allocator2Sm().allocate(512, smem.tmem_start_addr.data());
@@ -83,6 +108,12 @@ pv_mma_stage_kernel(unsigned long long* out, int n_iters, int mode) {
     }
     ku::barrier_cluster_arrive_relaxed();
     ku::barrier_cluster_wait_acquire();
+
+    if (warpgroup_idx == 1 || warpgroup_idx == 2) {
+        cutlass::arch::warpgroup_reg_dealloc<80>();
+    } else if (warpgroup_idx == 3) {
+        cutlass::arch::warpgroup_reg_alloc<176>();
+    }
 
     const bool producer = (warp_idx == 8  && cta_idx == 0);   // W8 = the MMA warp (as in issue_O)
     const bool consumer = (warp_idx == 12 && cta_idx == 0);   // WG3 softmax stand-in
@@ -119,6 +150,23 @@ pv_mma_stage_kernel(unsigned long long* out, int n_iters, int mode) {
                 ku::umma_arrive_multicast_2x1SM_noelect(smem.bar_SV_done, 1|2);
             }
         }
+    } else if (wg3_env && warpgroup_idx == 3) {
+        const bool prof_rec = (cta_idx == 0 && idx_in_warpgroup == 0);
+        int qp = 0;
+        unsigned long long mn = ~0ull, sum = 0;
+        for (int i = 0; i < n_iters; i++) {
+            smem.bar_SV_done.wait(qp);
+            qp ^= 1;
+            if (prof_rec) {
+                unsigned long long d = stageharness::clk() - t_issue[i & 1];
+                if (i >= 8) { if (d < mn) mn = d; sum += d; }
+            }
+            smem.bar_S_O_full.arrive(0u);
+        }
+        if (prof_rec) {
+            out[0] = mn;
+            out[1] = sum / (unsigned)(n_iters - 8);
+        }
     } else if (consumer && elect_one_sync() && mode != THRU) {
         int qp = 0;
         unsigned long long mn = ~0ull, sum = 0;
@@ -129,9 +177,8 @@ pv_mma_stage_kernel(unsigned long long* out, int n_iters, int mode) {
             smem.bar_S_O_full.arrive(0u);                             // free O -> producer proceeds
         }
         out[0] = mn; out[1] = sum / (unsigned)(n_iters - 8);
-        if (mode == XWARP_CONTEND) { g_stop = 1; __threadfence(); }
-    } else if (mode == XWARP_CONTEND) {
-        contend_smem(smem);
+    } else if (src_env && (warpgroup_idx == 1 || warp_idx == 9 || warp_idx == 10)) {
+        source_env_smem(smem, n_iters, warp_idx, lane_idx);
     }
 
     ku::barrier_cluster_arrive_relaxed();
@@ -143,32 +190,42 @@ pv_mma_stage_kernel(unsigned long long* out, int n_iters, int mode) {
 }
 
 int main(int argc, char** argv) {
-    int n_iters = (argc > 1) ? atoi(argv[1]) : 2000;
     using namespace stageharness;
+    int n_iters = int_arg(argc, argv, 2000);
+    bool js = has_flag(argc, argv, "--json");
     size_t smem = sizeof(SMP);
-    printf("# PV-MMA stage ukernel | device=%s | smem=%zu B (sizeof SharedMemoryPlan) | tmem=512 cols | cluster=2 CTA\n",
-           device_name(), smem);
-    printf("# H_Q=%d B_TOPK=%d D_V=%d ; MMA = ku::utcmma_ss(tiled_mma_O, sS, sV, tO, clear)\n", H_Q, B_TOPK, D_V);
+    if (!js) {
+        printf("# PV-MMA stage ukernel | device=%s | smem=%zu B (sizeof SharedMemoryPlan) | tmem=512 cols | cluster=2 CTA\n",
+               device_name(), smem);
+        printf("# H_Q=%d B_TOPK=%d D_V=%d ; MMA = ku::utcmma_ss(tiled_mma_O, sS, sV, tO, clear)\n", H_Q, B_TOPK, D_V);
+    }
 
     double ghz = calibrate_ghz();
     unsigned long long* d; SH_CUDA_CHECK(cudaMalloc(&d, 2 * sizeof(unsigned long long)));
     auto run = [&](Mode m, unsigned long long* avg) -> unsigned long long {
         unsigned long long h[2] = {0, 0}; cudaMemcpy(d, h, sizeof(h), cudaMemcpyHostToDevice);
-        int zero = 0; SH_CUDA_CHECK(cudaMemcpyToSymbol(g_stop, &zero, sizeof(int)));
         launch_cluster(pv_mma_stage_kernel, 1, Kernel::NUM_THREADS, smem, d, n_iters, (int)m);
         cudaMemcpy(h, d, sizeof(h), cudaMemcpyDeviceToHost);
         if (avg) *avg = h[1];
         return h[0];
     };
 
-    unsigned long long a;
-    unsigned long long thru = run(THRU, &a);
-    printf("throughput            : %4llu cyc/mma     [TC occupancy / resource cost; theory ~542]\n", thru);
-    unsigned long long xw = run(XWARP, &a);
-    printf("observed-latency      : min=%4llu avg=%4llu cyc   [producer->consumer wait(), isolated]\n", xw, a);
-    unsigned long long xwc = run(XWARP_CONTEND, &a);
-    printf("observed-latency+cont : min=%4llu avg=%4llu cyc   [+ other warps contending; ~real-kernel obs_PV]\n", xwc, a);
-    printf("# (in-kernel obs_PV ~1346 cyc had full softmax/gather/QK contention; this isolates PV's handoff.)\n");
+    unsigned long long iso_avg, env_avg, src_env_avg;
+    unsigned long long thru = run(THRU, &iso_avg);
+    unsigned long long xw = run(XWARP, &iso_avg);
+    unsigned long long xwe = run(XWARP_ENV, &env_avg);
+    unsigned long long xwse = run(XWARP_SRC_ENV, &src_env_avg);
+    if (js) {
+        printf("{\"stage\":\"pv_mma\",\"throughput\":%llu,\"obs_iso\":%llu,\"obs_env\":%llu,"
+               "\"obs_wg3_env\":%llu,\"obs_src_env\":%llu}\n",
+               thru, iso_avg, env_avg, env_avg, src_env_avg);
+    } else {
+        printf("throughput            : %4llu cyc/mma     [TC occupancy / resource cost; theory ~542]\n", thru);
+        printf("observed-latency      : min=%4llu avg=%4llu cyc   [producer->consumer wait(), isolated]\n", xw, iso_avg);
+        printf("observed-latency+env  : min=%4llu avg=%4llu cyc   [full WG3 wait + S_O_full arrival]\n", xwe, env_avg);
+        printf("observed-latency+src  : min=%4llu avg=%4llu cyc   [WG3 env + source-role WG1/W9 background]\n", xwse, src_env_avg);
+        printf("# obs_src_env is the source-role PV completion path used by the model when available.\n");
+    }
     cudaFree(d);
     return 0;
 }
