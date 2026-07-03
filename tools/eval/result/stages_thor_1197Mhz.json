@@ -1,0 +1,980 @@
+{
+  "unit": "clock64_cycles",
+  "device": "thor",
+  "gpu_clock": {
+    "platform_cc_major": 11,
+    "target_mhz": 1197,
+    "current_mhz": 1197,
+    "locked": true,
+    "detail": "governor=performance min=1197000000 max=1197000000 (want min=max=1197000000)"
+  },
+  "note": "Per-stage clock64 durations measured by stages/flashmla/prefill/small_topk/*_stage.out --json. Frequency-independent (cycles). Feeds tools/eval/small_topk_stage_model.py. tc_step is excluded from prediction inputs by design. workload_signals.rescale_patterns, when present, stores only per-block DID_RESCALE bits and no full-kernel timing fields.",
+  "stages": {
+    "qk_mma": {
+      "throughput": 512,
+      "obs_iso": 779,
+      "obs_env": 710,
+      "obs_wg3_env": 710,
+      "obs_src_env": 719
+    },
+    "pv_mma": {
+      "throughput": 512,
+      "obs_iso": 749,
+      "obs_env": 674,
+      "obs_wg3_env": 674,
+      "obs_src_env": 677
+    },
+    "softmax": {
+      "steady": 1282,
+      "rescale": 2006,
+      "rescale_O": 724,
+      "contended": 2052,
+      "t_sma": 75,
+      "t_smtail_base": 982,
+      "t_smlate_base": 152,
+      "t_smtail_rsc": 1020,
+      "t_smlate_rsc": 833,
+      "t_sma_cont": 85,
+      "t_smtail_cont": 1047,
+      "t_smlate_cont": 839
+    },
+    "kv_gather": {
+      "index_source": "host",
+      "index_mode": "uniform_random",
+      "clusters": 10,
+      "topk": 1024,
+      "n_index_blocks": 16,
+      "stride_indices_s_q": 2304,
+      "stride_kv_s_kv": 1280,
+      "gather": 5984,
+      "w8_kv_wait": 2056,
+      "env_kv_wait": 4361,
+      "env_tc_kv_wait": 2283,
+      "s_kv_default": 16384,
+      "s_kv_sweep": [
+        1024,
+        4096,
+        8192,
+        16384,
+        32768,
+        65536,
+        131072
+      ],
+      "by_s_kv": [
+        {
+          "s_kv": 1024,
+          "gather": 2232,
+          "w8_kv_wait": 194,
+          "env_kv_wait": 2058,
+          "env_tc_kv_wait": 375
+        },
+        {
+          "s_kv": 4096,
+          "gather": 4113,
+          "w8_kv_wait": 959,
+          "env_kv_wait": 2526,
+          "env_tc_kv_wait": 883
+        },
+        {
+          "s_kv": 8192,
+          "gather": 4803,
+          "w8_kv_wait": 1723,
+          "env_kv_wait": 3245,
+          "env_tc_kv_wait": 1221
+        },
+        {
+          "s_kv": 16384,
+          "gather": 5984,
+          "w8_kv_wait": 2056,
+          "env_kv_wait": 4361,
+          "env_tc_kv_wait": 2283
+        },
+        {
+          "s_kv": 32768,
+          "gather": 6586,
+          "w8_kv_wait": 2671,
+          "env_kv_wait": 5222,
+          "env_tc_kv_wait": 3166
+        },
+        {
+          "s_kv": 65536,
+          "gather": 7337,
+          "w8_kv_wait": 3127,
+          "env_kv_wait": 6091,
+          "env_tc_kv_wait": 4267
+        },
+        {
+          "s_kv": 131072,
+          "gather": 7549,
+          "w8_kv_wait": 3644,
+          "env_kv_wait": 6752,
+          "env_tc_kv_wait": 5327
+        }
+      ],
+      "warm_by_s_q": [
+        {
+          "s_q": 1024,
+          "iters": 1648,
+          "gather": 2541,
+          "w8_kv_wait": 572,
+          "env_kv_wait": 1564,
+          "env_tc_kv_wait": 85,
+          "by_s_kv": [
+            {
+              "s_kv": 1024,
+              "gather": 2147,
+              "w8_kv_wait": 198,
+              "env_kv_wait": 1610,
+              "env_tc_kv_wait": 73
+            },
+            {
+              "s_kv": 4096,
+              "gather": 2168,
+              "w8_kv_wait": 202,
+              "env_kv_wait": 1584,
+              "env_tc_kv_wait": 70
+            },
+            {
+              "s_kv": 8192,
+              "gather": 2169,
+              "w8_kv_wait": 214,
+              "env_kv_wait": 1547,
+              "env_tc_kv_wait": 73
+            },
+            {
+              "s_kv": 16384,
+              "gather": 2541,
+              "w8_kv_wait": 572,
+              "env_kv_wait": 1564,
+              "env_tc_kv_wait": 85
+            },
+            {
+              "s_kv": 32768,
+              "gather": 3336,
+              "w8_kv_wait": 1339,
+              "env_kv_wait": 1882,
+              "env_tc_kv_wait": 184
+            },
+            {
+              "s_kv": 65536,
+              "gather": 3684,
+              "w8_kv_wait": 1570,
+              "env_kv_wait": 3052,
+              "env_tc_kv_wait": 1405
+            },
+            {
+              "s_kv": 131072,
+              "gather": 4111,
+              "w8_kv_wait": 1940,
+              "env_kv_wait": 3756,
+              "env_tc_kv_wait": 2142
+            }
+          ]
+        },
+        {
+          "s_q": 2048,
+          "iters": 3280,
+          "gather": 2565,
+          "w8_kv_wait": 563,
+          "env_kv_wait": 1581,
+          "env_tc_kv_wait": 87,
+          "by_s_kv": [
+            {
+              "s_kv": 1024,
+              "gather": 2152,
+              "w8_kv_wait": 197,
+              "env_kv_wait": 1610,
+              "env_tc_kv_wait": 69
+            },
+            {
+              "s_kv": 4096,
+              "gather": 2168,
+              "w8_kv_wait": 199,
+              "env_kv_wait": 1604,
+              "env_tc_kv_wait": 70
+            },
+            {
+              "s_kv": 8192,
+              "gather": 2167,
+              "w8_kv_wait": 204,
+              "env_kv_wait": 1596,
+              "env_tc_kv_wait": 71
+            },
+            {
+              "s_kv": 16384,
+              "gather": 2565,
+              "w8_kv_wait": 563,
+              "env_kv_wait": 1581,
+              "env_tc_kv_wait": 87
+            },
+            {
+              "s_kv": 32768,
+              "gather": 3137,
+              "w8_kv_wait": 1060,
+              "env_kv_wait": 1935,
+              "env_tc_kv_wait": 281
+            },
+            {
+              "s_kv": 65536,
+              "gather": 3837,
+              "w8_kv_wait": 1638,
+              "env_kv_wait": 3076,
+              "env_tc_kv_wait": 1440
+            },
+            {
+              "s_kv": 131072,
+              "gather": 4171,
+              "w8_kv_wait": 1794,
+              "env_kv_wait": 3731,
+              "env_tc_kv_wait": 2201
+            }
+          ]
+        },
+        {
+          "s_q": 4096,
+          "iters": 6560,
+          "gather": 2561,
+          "w8_kv_wait": 541,
+          "env_kv_wait": 1597,
+          "env_tc_kv_wait": 77,
+          "by_s_kv": [
+            {
+              "s_kv": 1024,
+              "gather": 2161,
+              "w8_kv_wait": 197,
+              "env_kv_wait": 1610,
+              "env_tc_kv_wait": 69
+            },
+            {
+              "s_kv": 4096,
+              "gather": 2165,
+              "w8_kv_wait": 197,
+              "env_kv_wait": 1613,
+              "env_tc_kv_wait": 70
+            },
+            {
+              "s_kv": 8192,
+              "gather": 2172,
+              "w8_kv_wait": 202,
+              "env_kv_wait": 1608,
+              "env_tc_kv_wait": 71
+            },
+            {
+              "s_kv": 16384,
+              "gather": 2561,
+              "w8_kv_wait": 541,
+              "env_kv_wait": 1597,
+              "env_tc_kv_wait": 77
+            },
+            {
+              "s_kv": 32768,
+              "gather": 3392,
+              "w8_kv_wait": 1331,
+              "env_kv_wait": 1977,
+              "env_tc_kv_wait": 279
+            },
+            {
+              "s_kv": 65536,
+              "gather": 3799,
+              "w8_kv_wait": 1570,
+              "env_kv_wait": 3105,
+              "env_tc_kv_wait": 1434
+            },
+            {
+              "s_kv": 131072,
+              "gather": 4216,
+              "w8_kv_wait": 1868,
+              "env_kv_wait": 3822,
+              "env_tc_kv_wait": 2146
+            }
+          ]
+        }
+      ],
+      "warm_iters_by_s_q": [
+        {
+          "s_q": 1024,
+          "iters": 1648
+        },
+        {
+          "s_q": 2048,
+          "iters": 3280
+        },
+        {
+          "s_q": 4096,
+          "iters": 6560
+        }
+      ]
+    },
+    "index_mask": {
+      "index_mask": 897
+    },
+    "qload_utccp": {
+      "tma_load": 1071,
+      "utccp": 1207
+    },
+    "epilogue": {
+      "epi_compute": 1387,
+      "tma_store": 2116
+    },
+    "tc_barrier": {
+      "w8_barrier_overhead": 274,
+      "p_empty_ready": 72,
+      "s_o_full_ready": 68,
+      "kv_expect_ready": 57,
+      "qk_done_arrive": 26,
+      "sv_done_arrive": 20,
+      "kv_empty_arrive": 30,
+      "w8_barrier_overhead_contended": 294,
+      "p_empty_ready_cont": 78,
+      "s_o_full_ready_cont": 73,
+      "kv_expect_ready_cont": 62,
+      "qk_done_arrive_cont": 27,
+      "sv_done_arrive_cont": 21,
+      "kv_empty_arrive_cont": 31
+    },
+    "tc_fence": {
+      "tcgen05_after": 2,
+      "tcgen05_before": 2,
+      "fence_view_async_shared": 10
+    },
+    "tc_issue": {
+      "tc_issue_step": 1032,
+      "qk_issue_window": 608,
+      "pv_issue_window": 424,
+      "tc_issue_step_cont": 1031,
+      "qk_issue_window_cont": 498,
+      "pv_issue_window_cont": 533,
+      "tc_issue_step_env": 1070,
+      "qk_issue_window_env": 660,
+      "pv_issue_window_env": 411,
+      "p_empty_wait_env": 100,
+      "s_o_full_wait_env": 363,
+      "qk_done_latency_env": 806,
+      "pv_done_latency_env": 700,
+      "tc_issue_step_env_cont": 1411,
+      "qk_issue_window_env_cont": 870,
+      "pv_issue_window_env_cont": 541,
+      "p_empty_wait_env_cont": 77,
+      "s_o_full_wait_env_cont": 589,
+      "qk_done_latency_env_cont": 735,
+      "pv_done_latency_env_cont": 727,
+      "tc_issue_env_overhead": -1,
+      "tc_issue_coupled_overhead": 379
+    }
+  },
+  "diagnostics": {},
+  "workload_signals": {
+    "rescale_patterns": {
+      "available": true,
+      "source": "FlashMLA FLASHMLA_PROF_SMALL_TOPK DID_RESCALE slot only",
+      "policy": "workload/data-dependent rescale bitmap; no full-kernel timing fields are used as prediction inputs",
+      "rng_policy": "Python random, NumPy if available, torch CPU RNG, and torch CUDA RNG are reset to rescale_seed before each testcase; TestParam.seed uses the same value.",
+      "rng_seed": 0,
+      "s_q": [
+        1024,
+        2048,
+        4096
+      ],
+      "s_kv": [
+        1024,
+        4096,
+        8192,
+        16384,
+        32768,
+        65536,
+        131072
+      ],
+      "topk": 1024,
+      "rows": [
+        {
+          "s_q": 1024,
+          "s_kv": 1024,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 1024,
+          "s_kv": 4096,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 1024,
+          "s_kv": 8192,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 1024,
+          "s_kv": 16384,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 1024,
+          "s_kv": 32768,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 1024,
+          "s_kv": 65536,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 1024,
+          "s_kv": 131072,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 2048,
+          "s_kv": 1024,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 2048,
+          "s_kv": 4096,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 2048,
+          "s_kv": 8192,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 2048,
+          "s_kv": 16384,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 2048,
+          "s_kv": 32768,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 2048,
+          "s_kv": 65536,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 2048,
+          "s_kv": 131072,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 4096,
+          "s_kv": 1024,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 4096,
+          "s_kv": 4096,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 4096,
+          "s_kv": 8192,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 4096,
+          "s_kv": 16384,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 4096,
+          "s_kv": 32768,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 4096,
+          "s_kv": 65536,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        },
+        {
+          "s_q": 4096,
+          "s_kv": 131072,
+          "topk": 1024,
+          "n_blk": 16,
+          "did_rescale": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rescale_frac": 0.0,
+          "seed": 0,
+          "rng_seed": 0,
+          "have_attn_sink": true
+        }
+      ]
+    }
+  }
+}

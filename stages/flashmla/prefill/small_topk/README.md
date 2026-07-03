@@ -53,12 +53,99 @@ matches its CPython ABI:
 
 ```
 .venv/bin/python tools/eval/measure_stages.py --gpu 2 --arch sm_100a --cuda-home /usr/local/cuda-13.3
+.venv/bin/python tools/eval/measure_stages.py \
+  --gpu 0 \
+  --arch sm_110a \
+  --cuda-home /usr/local/cuda \
+  --out tools/eval/result/stages_thor_1197Mhz.json \
+  --require-rescale
 ```
 
 Besides stage timings, this writes `workload_signals.rescale_patterns`: per-inner-block
 `DID_RESCALE` bitmaps collected from the instrumented FlashMLA profiler. Only the bitmaps are
 used by the model; full-kernel timing fields remain analysis-only. The testcase RNGs are reset to
 `--rescale-seed` before each workload so the bitmap is reproducible and independent of sweep order.
+
+## Latest Thor Run (2026-07-02, 1197 MHz)
+
+Artifacts:
+
+- Full-kernel clock64 profile: `docs/perf_model/flashmla_small_topk_clock64_results_thor.json`
+- Stage model input: `tools/eval/result/stages_thor_1197Mhz.json`
+- Clean full-kernel baseline: `tools/baseline/result/thor_1197Mhz.json`
+- Stage-model prediction: `tools/eval/results/thor_small_topk_model.json`
+
+Stage ukernel measurements, `ARCH=sm_110a`, GPU0 locked at 1197 MHz:
+
+| stage | metric | cyc |
+|---|---|---:|
+| QK-MMA | throughput / `obs_src_env` | 512 / 719 |
+| PV-MMA | throughput / `obs_src_env` | 512 / 677 |
+| softmax | steady / forced-rescale / `rescale_O` | 1275 / 2006 / 731 |
+| softmax | `t_sma` / `t_smtail_base` / `t_smlate_base` | 75 / 967 / 155 |
+| softmax | `t_smtail_rsc` / `t_smlate_rsc` | 1020 / 833 |
+| KV-gather | default `s_kv=16384`, gather / W8 wait / ENV ring / ENV+TC wait | 2575 / 570 / 1593 / 80 |
+| index-mask | index + mask ring | 840 |
+| Q-load | TMA load / UTCCP | 1137 / 1207 |
+| epilogue | compute / TMA store | 1346 / 2116 |
+| W8 barrier | overhead, base / contended | 274 / 293 |
+| W8 tc-issue | solo / env / env-cont | 1032 / 1070 / 1409 |
+
+KV-gather now uses host-generated source-like `uniform_random` indices loaded with
+the same `KU_LDG_256` path as `phase1.cuh`, 10 concurrent 2-CTA clusters on Thor,
+`topk=1024` (`n_index_blocks=16`), `stride_indices_s_q=2304`, per-`s_kv`
+independent KV regions with cache flush, and `stride_kv_s_kv=1280` to match
+`tests/kernelkit/non_contiguousify` for `kv.shape=[s_kv, h_kv=1, d=512]`.
+`env_kv_wait` adds a source-like 4-buffer `KV_full/KV_empty` ring where WG1
+prefetches and W8 waits on `KV_full(k)` then releases `KV_empty(k-1)`.
+`env_tc_kv_wait` is a diagnostic variant where W8 also issues real QK/PV MMAs
+before releasing `KV_empty`; it is not used as the model memory step because the
+extra TC issue time often gives WG1 enough slack to hide KV wait.
+
+| `s_kv` | gather cyc | W8-visible wait cyc | ENV ring wait cyc | ENV+TC wait cyc |
+|---:|---:|---:|---:|---:|
+| 1024 | 2155 | 201 | 1611 | 70 |
+| 4096 | 2144 | 199 | 1614 | 72 |
+| 8192 | 2182 | 209 | 1610 | 72 |
+| 16384 | 2575 | 570 | 1593 | 80 |
+| 32768 | 3140 | 1070 | 2007 | 293 |
+| 65536 | 3790 | 1599 | 3072 | 1394 |
+| 131072 | 4265 | 1899 | 3849 | 2131 |
+
+This stage refresh was collected with `--no-collect-rescale`, so the current
+`tools/eval/result/stages_thor_1197Mhz.json` has no `rescale_patterns` rows and the
+model uses the no-rescale fallback for this sweep.
+
+Full-kernel baseline and prediction commands:
+
+```
+.venv/bin/python tools/baseline/bench_baseline.py \
+  --gpu 0 \
+  --target-mhz 1197 \
+  --out tools/baseline/result/thor_1197Mhz.json
+
+python tools/eval/small_topk_stage_model.py \
+  --input docs/perf_model/flashmla_small_topk_clock64_results_thor.json \
+  --stages tools/eval/result/stages_thor_1197Mhz.json \
+  --platform thor \
+  --output-csv tools/eval/results/thor_small_topk_model.csv \
+  --output-json tools/eval/results/thor_small_topk_model.json \
+  --format table
+```
+
+Current model error on this Thor run:
+
+| comparison | MAPE | median APE |
+|---|---:|---:|
+| predicted `II` vs `prof_small_topk.py` observed `II` | 30.60% | 29.74% |
+| predicted `kernel_us` vs clean baseline `lat_us` | 7.72% | 7.20% |
+
+The Thor stage-driven trace now selects `kv_gather.by_s_kv` by workload for the
+one-tile `II` prediction and `kv_gather.warm_by_s_kv` for the whole-kernel wave
+sum. `measure_stages.py` runs `kv_gather` twice by default: cold one-tile
+`ceil(topk/64)` for `prof_small_topk.py` alignment, and warm long-stream
+`--kv-warm-iters 2000` for baseline latency. On the current Thor run, cold
+`env_kv_wait` at `s_kv=16384` is 4491 cyc, while warm `env_kv_wait` is 1586 cyc.
 
 ```
 $ make run      # B200

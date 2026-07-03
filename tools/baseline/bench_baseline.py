@@ -44,7 +44,7 @@ import flash_mla  # noqa: E402
 import flash_mla.cuda as fmc  # noqa: E402
 import lib  # noqa: E402  (FlashMLA/tests/lib.py)
 
-TARGET_MHZ = 1200
+TARGET_MHZ_DEFAULT = 1200
 H_Q, D_QK, D_V = 128, 512, 512
 
 
@@ -56,12 +56,12 @@ def gpu_clock_mhz(gpu):
     return int(float(out[0]))
 
 
-def verify_clock(gpu, when):
+def verify_clock(gpu, when, target_mhz):
     mhz = gpu_clock_mhz(gpu)
-    ok = abs(mhz - TARGET_MHZ) <= TARGET_MHZ * 0.01  # within 1%
+    ok = abs(mhz - target_mhz) <= target_mhz * 0.01  # within 1%
     if not ok:
-        print(f"\033[31m[{when}] GPU{gpu} clocks.gr = {mhz} MHz, expected ~{TARGET_MHZ} MHz.\033[0m")
-        print(f"\033[31mLock it first:  sudo nvidia-smi -lgc {TARGET_MHZ},{TARGET_MHZ} -i {gpu}\033[0m")
+        print(f"\033[31m[{when}] GPU{gpu} clocks.gr = {mhz} MHz, expected ~{target_mhz} MHz.\033[0m")
+        print(f"\033[31mLock it first:  sudo nvidia-smi -lgc {target_mhz},{target_mhz} -i {gpu}\033[0m")
     else:
         print(f"[{when}] GPU{gpu} clocks.gr = {mhz} MHz  (locked OK)")
     return ok, mhz
@@ -106,7 +106,9 @@ def main():
     ap.add_argument("--gpu", type=int, default=2)   # GPU2 is pinned to 1200 MHz for baselines
     ap.add_argument("--warmup", type=int, default=25)
     ap.add_argument("--iters", type=int, default=100)
-    ap.add_argument("--no-verify", action="store_true", help="skip the 1200 MHz clock check (smoke test)")
+    ap.add_argument("--target-mhz", type=int, default=TARGET_MHZ_DEFAULT,
+                    help="expected locked SM clock and cycle conversion rate")
+    ap.add_argument("--no-verify", action="store_true", help="skip the target clock check (smoke test)")
     ap.add_argument("--out", type=str, default=None,
                     help="results json (default: tools/baseline/result/<device>_<clock>Mhz.json)")
     args = ap.parse_args()
@@ -120,7 +122,7 @@ def main():
     if args.out is None:
         slug = dev.lower().replace("nvidia", "").replace("-", " ").split()
         slug = "".join(slug) if slug else "gpu"
-        out_path = REPO / "tools" / "baseline" / "result" / f"{slug}_{TARGET_MHZ}Mhz.json"
+        out_path = REPO / "tools" / "baseline" / "result" / f"{slug}_{args.target_mhz}Mhz.json"
     else:
         out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,12 +130,12 @@ def main():
     # clock verify (before) -- cheap gate, do it first
     locked = True
     if not args.no_verify:
-        ok, _ = verify_clock(args.gpu, "pre")
+        ok, _ = verify_clock(args.gpu, "pre", args.target_mhz)
         if not ok:
             print("\033[31mAborting (use --no-verify to override). Lock the clock and retry.\033[0m")
             sys.exit(2)
     else:
-        locked, _ = verify_clock(args.gpu, "pre (not enforced)")
+        locked, _ = verify_clock(args.gpu, "pre (not enforced)", args.target_mhz)
 
     # build sanity: baseline should be a CLEAN build. The prof accessor is bound unconditionally
     # (returns a zeroed buffer when not instrumented), so detect instrumentation by whether the
@@ -153,9 +155,10 @@ def main():
     except Exception:
         pass  # accessor missing / errored -> assume clean
 
-    print(f"\n# Full-kernel baseline @ {TARGET_MHZ} MHz | device={dev} | topk={args.topk} | "
+    print(f"\n# Full-kernel baseline @ {args.target_mhz} MHz | device={dev} | topk={args.topk} | "
           f"warmup={args.warmup} iters={args.iters}")
-    hdr = f"{'s_q':>6} {'s_kv':>7} | {'lat_us':>9} {'min_us':>9} | {'cyc@1200':>10} | {'TFLOPS':>8} {'eff_TB/s':>9}"
+    cyc_label = f"cyc@{args.target_mhz}"
+    hdr = f"{'s_q':>6} {'s_kv':>7} | {'lat_us':>9} {'min_us':>9} | {cyc_label:>10} | {'TFLOPS':>8} {'eff_TB/s':>9}"
     print(hdr); print("-" * len(hdr))
 
     rows = []
@@ -165,22 +168,24 @@ def main():
             flop, byts = flop_bytes(s_q, args.topk)
             tflops = flop / (lat_us * 1e-6) / 1e12
             eff_tbs = byts / (lat_us * 1e-6) / 1e12
-            cyc = lat_us * TARGET_MHZ
+            cyc = lat_us * args.target_mhz
             print(f"{s_q:6d} {s_kv:7d} | {lat_us:9.1f} {min_us:9.1f} | {cyc:10.0f} | {tflops:8.1f} {eff_tbs:9.2f}")
             rows.append({"s_q": s_q, "s_kv": s_kv, "topk": args.topk,
                          "lat_us": round(lat_us, 2), "min_us": round(min_us, 2),
-                         "cycles_at_1200mhz": round(cyc), "tflops": round(tflops, 2),
+                         "cycles_at_target_mhz": round(cyc), "target_mhz": args.target_mhz,
+                         **({"cycles_at_1200mhz": round(cyc)} if args.target_mhz == 1200 else {}),
+                         "tflops": round(tflops, 2),
                          "eff_tbps": round(eff_tbs, 3), "flop": flop, "bytes_algo": byts})
 
     # clock verify (after -- catch throttle drift)
     if not args.no_verify:
-        verify_clock(args.gpu, "post")
+        verify_clock(args.gpu, "post", args.target_mhz)
 
-    out = {"unit_latency": "microseconds", "fixed_clock_mhz": TARGET_MHZ, "clock_locked": locked,
+    out = {"unit_latency": "microseconds", "fixed_clock_mhz": args.target_mhz, "clock_locked": locked,
            "device": dev, "topk": args.topk, "h_q": H_Q, "d_qk": D_QK, "d_v": D_V,
            "warmup": args.warmup, "iters": args.iters,
-           "note": ("Full flash_mla_sparse_fwd wall-clock latency at a pinned 1200 MHz SM clock "
-                    "(CUDA events, median of iters). cycles_at_1200mhz = lat_us*1200. "
+           "note": (f"Full flash_mla_sparse_fwd wall-clock latency at a pinned {args.target_mhz} MHz SM clock "
+                    f"(CUDA events, median of iters). cycles_at_target_mhz = lat_us*{args.target_mhz}. "
                     "eff_tbps uses algorithmic Q+gatheredKV+O bytes (upper bound; ignores L2 reuse). "
                     "Build: clean (no FLASHMLA_PROF_*)."),
            "rows": rows}
@@ -189,22 +194,22 @@ def main():
 
     # companion markdown table
     md_path = out_path.with_suffix(".md")
-    lines = [f"# FlashMLA `fwd_for_small_topk` (prefill) — full-kernel baseline @ {TARGET_MHZ} MHz",
+    lines = [f"# FlashMLA `fwd_for_small_topk` (prefill) — full-kernel baseline @ {args.target_mhz} MHz",
              "",
-             f"> {dev}, SM clock pinned {TARGET_MHZ} MHz (`clock_locked={str(locked).lower()}`), "
+             f"> {dev}, SM clock pinned {args.target_mhz} MHz (`clock_locked={str(locked).lower()}`), "
              f"topk={args.topk}, clean build (no `FLASHMLA_PROF_*`). "
              f"median of {args.iters} iters ({args.warmup} warmup), CUDA events.",
-             "> `cyc@1200 = lat_us×1200`. `TFLOPS = FLOP/lat`. `eff_TB/s` = algorithmic "
+             f"> `{cyc_label} = lat_us x {args.target_mhz}`. `TFLOPS = FLOP/lat`. `eff_TB/s` = algorithmic "
              "(Q+gatheredKV+O) bytes / lat (upper bound; ignores L2 reuse, ≠ measured HBM BW).",
              "",
-             "| s_q | s_kv | lat_us | min_us | cyc@1200 | TFLOPS | eff_TB/s |",
+             f"| s_q | s_kv | lat_us | min_us | {cyc_label} | TFLOPS | eff_TB/s |",
              "|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rows:
         lines.append(f"| {r['s_q']} | {r['s_kv']} | {r['lat_us']:.1f} | {r['min_us']:.1f} | "
-                     f"{r['cycles_at_1200mhz']} | {r['tflops']:.1f} | {r['eff_tbps']:.2f} |")
+                     f"{r['cycles_at_target_mhz']} | {r['tflops']:.1f} | {r['eff_tbps']:.2f} |")
     if not locked:
-        lines += ["", "> ⚠️ `clock_locked=false`: the clock was NOT pinned at 1200 MHz for this run, "
-                  "so `lat_us`/`cyc@1200`/`TFLOPS` do not represent the 1200 MHz baseline."]
+        lines += ["", f"> ⚠️ `clock_locked=false`: the clock was NOT pinned at {args.target_mhz} MHz for this run, "
+                  f"so `lat_us`/`{cyc_label}`/`TFLOPS` do not represent the {args.target_mhz} MHz baseline."]
     md_path.write_text("\n".join(lines) + "\n")
     print(f"wrote {md_path}")
 

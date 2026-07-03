@@ -38,6 +38,85 @@ DEFAULT_S_KV_SWEEP = [1024, 4096, 8192, 16384, 32768, 65536, 131072]
 DID_RESCALE_SLOT = 6
 
 
+def default_kv_clusters(arch):
+    # Source small_topk uses 2-SM clusters. For the memory/TMA gather stage,
+    # multi-cluster contention is part of the real workload behavior.
+    if "110" in str(arch):
+        return 10   # Thor: 20 SM / 2
+    if "100" in str(arch):
+        return 74   # B200: 148 SM / 2
+    return 1
+
+
+def default_kv_iters(topk):
+    # The source small-topk prefill profiler samples one query tile. For topk=1024
+    # that tile has 16 inner K blocks. Using the stage kernel's long default
+    # measures a warm steady stream and substantially underestimates the sampled
+    # source tile's random-gather wait.
+    return max(1, (int(topk) + 63) // 64)
+
+
+def ceil_div(a, b):
+    return (int(a) + int(b) - 1) // int(b)
+
+
+def default_kv_warm_specs(s_q_values, topk, n_clusters):
+    k_blocks = max(1, int(topk) // 64)
+    n_clusters = max(1, int(n_clusters))
+    return [
+        (int(s_q), ceil_div(int(s_q), n_clusters) * k_blocks)
+        for s_q in sorted({int(x) for x in s_q_values})
+    ]
+
+
+def kv_warm_specs_from_args(args, _kv_iters, n_clusters):
+    if args.kv_warm_iters is None:
+        return default_kv_warm_specs(args.s_q, args.topk, n_clusters)
+    vals = [int(x) for x in args.kv_warm_iters]
+    if not vals or vals == [0]:
+        return []
+    out = []
+    for iters in vals:
+        if iters <= 0:
+            continue
+        s_q = iters
+        out.append((s_q, iters))
+    return sorted(set(out))
+
+
+def merge_kv_warm_stage(cold, warm_runs):
+    merged = dict(cold)
+    if not warm_runs:
+        return merged
+    warm_by_s_q = []
+    for warm in warm_runs:
+        rec = {
+            "s_q": int(warm["s_q"]),
+            "iters": int(warm.get("iters") or warm.get("n_iters")),
+        }
+        for key in ("gather", "w8_kv_wait", "env_kv_wait", "env_tc_kv_wait"):
+            if key in warm:
+                rec[key] = warm[key]
+        if "by_s_kv" in warm:
+            rec["by_s_kv"] = warm["by_s_kv"]
+        warm_by_s_q.append(rec)
+    merged["warm_by_s_q"] = warm_by_s_q
+    merged["warm_iters_by_s_q"] = [
+        {"s_q": rec["s_q"], "iters": rec["iters"]}
+        for rec in warm_by_s_q
+    ]
+    # Preserve the legacy single-warm-run fields for older analysis snippets.
+    if len(warm_by_s_q) == 1:
+        warm = warm_by_s_q[0]
+        for key in ("gather", "w8_kv_wait", "env_kv_wait", "env_tc_kv_wait"):
+            if key in warm:
+                merged[f"warm_{key}"] = warm[key]
+        if "by_s_kv" in warm:
+            merged["warm_by_s_kv"] = warm["by_s_kv"]
+        merged["warm_iters"] = warm["iters"]
+    return merged
+
+
 def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
@@ -213,6 +292,14 @@ def main():
                     help="s_kv sweep for did_rescale collection")
     ap.add_argument("--topk", type=int, default=1024,
                     help="topk for did_rescale collection")
+    ap.add_argument("--kv-clusters", type=int, default=None,
+                    help="active 2-CTA clusters for kv_gather contention measurement")
+    ap.add_argument("--kv-iters", type=int, default=None,
+                    help=("inner K-block iterations for kv_gather; default ceil(topk/64), "
+                          "matching one profiled source tile"))
+    ap.add_argument("--kv-warm-iters", type=int, nargs="+", default=None,
+                    help=("kv_gather warm-stream iteration counts; default derives one run "
+                          "per --s-q as ceil(s_q/kv_clusters)*(topk//64); pass 0 to disable"))
     ap.add_argument("--rescale-seed", type=int, default=0,
                     help="FlashMLA testcase seed for did_rescale collection")
     ap.add_argument("--have-attn-sink", action=argparse.BooleanOptionalAction, default=True,
@@ -248,6 +335,11 @@ def main():
                     print(f"\033[31m[{d}] build failed:\033[0m\n{r.stderr[-2000:]}", file=sys.stderr)
                     sys.exit(1)
             cmd = [str(out_bin), "--json"]
+            if d == "kv_gather":
+                kv_clusters = args.kv_clusters or default_kv_clusters(args.arch)
+                kv_iters = args.kv_iters or default_kv_iters(args.topk)
+                cmd += ["--clusters", str(kv_clusters), "--topk", str(args.topk),
+                        "--iters", str(kv_iters)]
             r = sh(cmd, env=env)
             line = next((l for l in r.stdout.splitlines() if l.strip().startswith("{")), None)
             if line is None:
@@ -255,6 +347,25 @@ def main():
                 sys.exit(1)
             obj = json.loads(line)
             obj.pop("stage", None)
+            if d == "kv_gather":
+                warm_runs = []
+                for warm_s_q, warm_iters in kv_warm_specs_from_args(args, kv_iters, kv_clusters):
+                    if warm_iters == kv_iters:
+                        continue
+                    warm_cmd = [str(out_bin), "--json", "--clusters", str(kv_clusters),
+                                "--topk", str(args.topk), "--iters", str(warm_iters)]
+                    wr = sh(warm_cmd, env=env)
+                    warm_line = next((l for l in wr.stdout.splitlines() if l.strip().startswith("{")), None)
+                    if warm_line is None:
+                        print(f"\033[31m[{d}] warm run no JSON line. stdout:\033[0m\n"
+                              f"{wr.stdout}\n{wr.stderr[-500:]}", file=sys.stderr)
+                        sys.exit(1)
+                    warm_obj = json.loads(warm_line)
+                    warm_obj.pop("stage", None)
+                    warm_obj["s_q"] = int(warm_s_q)
+                    warm_obj["iters"] = int(warm_iters)
+                    warm_runs.append(warm_obj)
+                obj = merge_kv_warm_stage(obj, warm_runs)
             result[d] = obj
             print(f"  {d:12s} {obj}")
         return result

@@ -31,6 +31,7 @@ import math
 import statistics
 import sys
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -170,6 +171,7 @@ class StageInputs:
     t_pv_issue_cyc: float
     t_tc_step_cyc: float
     t_mem_step_cyc: float
+    t_kernel_mem_step_cyc: float
     t_index_mask_cyc: float
     t_qk_path_cyc: float
     t_pv_path_cyc: float
@@ -190,6 +192,9 @@ class StageInputs:
     fill_cyc: float
     drain_cyc: float
     mem_source: str
+    kernel_mem_source: str
+    kernel_kv_s_q_used: int | None
+    kernel_kv_iters_used: int | None
     tile_io_mode: str
     did_rescale: list[int]
 
@@ -205,6 +210,7 @@ class ModelResult:
     waves: list[int]
     res_tc_cyc: float
     res_mem_cyc: float
+    kernel_mem_cyc: float
     res_wg3_cyc: float
     res_index_cyc: float
     rec1_p_tmem_cyc: float
@@ -229,7 +235,13 @@ class ModelResult:
     tile_us: float
     kernel_cyc: float
     kernel_us: float
+    baseline_kernel_us: float | None
+    kernel_error_pct: float | None
+    kernel_abs_error_pct: float | None
     mem_source: str
+    kernel_mem_source: str
+    kernel_kv_s_q_used: int | None
+    kernel_kv_iters_used: int | None
     tile_io_mode: str
 
 
@@ -497,6 +509,155 @@ def load_stage_rescale_patterns(stages_path: Path | None) -> dict[tuple[int, int
     return out
 
 
+def load_stage_kv_gather_by_s_kv(stages_path: Path | None) -> dict[int, dict[str, Any]]:
+    if stages_path is None:
+        return {}
+    data = json.loads(Path(stages_path).read_text())
+    kv = ((data.get("stages") or {}).get("kv_gather") or {})
+    rows = kv.get("by_s_kv") or []
+    out: dict[int, dict[str, Any]] = {}
+    for rec in rows:
+        if rec.get("s_kv") is None or rec.get("gather") is None:
+            continue
+        s_kv = int(rec["s_kv"])
+        out[s_kv] = {
+            "gather": float(rec["gather"]),
+            "w8_kv_wait": float(rec.get("w8_kv_wait") or 0.0),
+            "env_kv_wait": float(rec.get("env_kv_wait") or 0.0),
+            "env_tc_kv_wait": float(rec.get("env_tc_kv_wait") or 0.0),
+        }
+    warm_rows = kv.get("warm_by_s_kv") or []
+    for rec in warm_rows:
+        if rec.get("s_kv") is None:
+            continue
+        s_kv = int(rec["s_kv"])
+        dst = out.setdefault(s_kv, {})
+        for key in ("gather", "w8_kv_wait", "env_kv_wait", "env_tc_kv_wait"):
+            if rec.get(key) is not None:
+                dst[f"warm_{key}"] = float(rec[key])
+        if kv.get("warm_iters") is not None:
+            dst["warm_iters"] = int(kv["warm_iters"])
+    for warm in kv.get("warm_by_s_q") or []:
+        if warm.get("s_q") is None:
+            continue
+        warm_s_q = int(warm["s_q"])
+        warm_iters = int(warm.get("iters") or warm.get("n_iters") or 0)
+        for rec in warm.get("by_s_kv") or []:
+            if rec.get("s_kv") is None:
+                continue
+            s_kv = int(rec["s_kv"])
+            dst = out.setdefault(s_kv, {})
+            by_s_q = dst.setdefault("warm_by_s_q", {})
+            by_s_q[warm_s_q] = {
+                "s_q": warm_s_q,
+                "iters": warm_iters,
+                "gather": float(rec.get("gather") or 0.0),
+                "w8_kv_wait": float(rec.get("w8_kv_wait") or 0.0),
+                "env_kv_wait": float(rec.get("env_kv_wait") or 0.0),
+                "env_tc_kv_wait": float(rec.get("env_tc_kv_wait") or 0.0),
+            }
+    return out
+
+
+def resolve_baseline_path(args: argparse.Namespace) -> Path | None:
+    if args.baseline is not None:
+        return args.baseline
+    if args.no_baseline_auto:
+        return None
+    if args.stages is not None and args.stages.exists():
+        try:
+            data = json.loads(args.stages.read_text())
+        except Exception:
+            data = {}
+        device = data.get("device")
+        mhz = (data.get("gpu_clock") or {}).get("target_mhz")
+        if device and mhz:
+            candidate = REPO / "tools" / "baseline" / "result" / f"{device}_{mhz}Mhz.json"
+            if candidate.exists():
+                return candidate
+    platform_name = args.platform
+    if platform_name == "auto" and args.input:
+        platform_name = "thor" if "thor" in str(args.input).lower() else "b200"
+    default_mhz = 1197 if platform_name == "thor" else 1200
+    candidate = REPO / "tools" / "baseline" / "result" / f"{platform_name}_{default_mhz}Mhz.json"
+    return candidate if candidate.exists() else None
+
+
+def load_baseline_kernel_us(path: Path | None) -> dict[tuple[int, int, int], float]:
+    if path is None:
+        return {}
+    data = json.loads(path.read_text())
+    rows = data.get("rows", data if isinstance(data, list) else [])
+    if not isinstance(rows, list):
+        raise ValueError(f"{path} does not contain baseline rows")
+    out: dict[tuple[int, int, int], float] = {}
+    for rec in rows:
+        if not isinstance(rec, dict):
+            continue
+        lat = finite_or_none(
+            rec.get("kernel_us")
+            if rec.get("kernel_us") is not None
+            else rec.get("lat_us")
+            if rec.get("lat_us") is not None
+            else rec.get("median_us")
+        )
+        if lat is None:
+            continue
+        try:
+            key = (int(rec["s_q"]), int(rec["s_kv"]), int(rec.get("topk", 1024)))
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[key] = lat
+    return out
+
+
+def attach_baseline(results: list[ModelResult],
+                    baseline: dict[tuple[int, int, int], float]) -> None:
+    for result in results:
+        base_us = baseline.get((result.s_q, result.s_kv, result.topk))
+        result.baseline_kernel_us = base_us
+        if base_us and base_us > 0:
+            err = (result.kernel_us - base_us) / base_us * 100.0
+            result.kernel_error_pct = err
+            result.kernel_abs_error_pct = abs(err)
+        else:
+            result.kernel_error_pct = None
+            result.kernel_abs_error_pct = None
+
+
+def select_stage_kv_gather(args: argparse.Namespace, s_kv: int) -> tuple[dict[str, Any] | None, str]:
+    table = getattr(args, "stage_kv_gather_by_s_kv", {})
+    if not table:
+        return None, "none"
+    s_kv = int(s_kv)
+    if s_kv in table:
+        return table[s_kv], f"stage:kv_gather_by_s_kv[{s_kv}]"
+    nearest = min(table, key=lambda x: abs(int(x) - s_kv))
+    return table[nearest], f"stage:kv_gather_by_s_kv_nearest[{nearest}]"
+
+
+def select_stage_kv_warm(stage_kv: dict[str, Any] | None,
+                         s_q: int) -> tuple[dict[str, Any] | None, str]:
+    if not stage_kv:
+        return None, "none"
+    by_s_q = stage_kv.get("warm_by_s_q") or {}
+    if by_s_q:
+        if int(s_q) in by_s_q:
+            return by_s_q[int(s_q)], f"stage:kv_gather_warm_s_q[{int(s_q)}]"
+        nearest = min(by_s_q, key=lambda x: abs(int(x) - int(s_q)))
+        return by_s_q[nearest], f"stage:kv_gather_warm_s_q_nearest[{nearest}]"
+    if stage_kv.get("warm_env_kv_wait") is not None or stage_kv.get("warm_gather") is not None:
+        return {
+            "s_q": None,
+            "iters": stage_kv.get("warm_iters"),
+            "gather": stage_kv.get("warm_gather"),
+            "w8_kv_wait": stage_kv.get("warm_w8_kv_wait"),
+            "env_kv_wait": stage_kv.get("warm_env_kv_wait"),
+            "env_tc_kv_wait": stage_kv.get("warm_env_tc_kv_wait"),
+        }, "stage:kv_gather_warm_legacy"
+    return None, "none"
+
+
 def stage_rescale_bitmap(args: argparse.Namespace, s_q: int, s_kv: int, topk: int) -> list[int] | None:
     patterns = getattr(args, "stage_rescale_patterns", {})
     return patterns.get((int(s_q), int(s_kv), int(topk)))
@@ -531,18 +692,37 @@ def row_topk(root: dict[str, Any], row: dict[str, Any], args: argparse.Namespace
 
 
 def mem_step_for_active(stage: StageInputs, platform: Platform, active_clusters: int,
-                        args: argparse.Namespace) -> tuple[float, str]:
+                        args: argparse.Namespace, *, kernel: bool = False) -> tuple[float, str]:
     per_block_bytes, _, _, _ = memory_bytes_for_mode(
         args.tile_io_mode, stage.n_blk, args.tile_io_auto_nblk
     )
     bw_step = cycles_from_bytes(per_block_bytes, platform, active_clusters)
+    if kernel:
+        source = args.kernel_mem_source
+        if source == "same":
+            return stage.t_mem_step_cyc, f"same:{stage.mem_source}"
+        if source == "bandwidth":
+            return bw_step, "kernel:bandwidth"
+        if source == "stage-kv-warm":
+            return stage.t_kernel_mem_step_cyc, stage.kernel_mem_source
+        if source == "stage-kv":
+            return stage.t_mem_step_cyc, "kernel:stage:kv_gather_cold"
+        if getattr(args, "stage_kv_gather_by_s_kv", {}):
+            return stage.t_kernel_mem_step_cyc, stage.kernel_mem_source
+        return bw_step, "kernel:auto:bandwidth"
 
     if args.mem_source == "bandwidth":
         return bw_step, "bandwidth"
 
-    # auto is still prediction-only: T_mem_step is the bandwidth delivery period
-    # from the integrated formula. The standalone gather latency remains in rec2
-    # as T_G_latency; full-kernel T_KVwait is never read from profile JSON.
+    if args.mem_source == "stage-kv":
+        return stage.t_mem_step_cyc, "stage:kv_gather"
+
+    if getattr(args, "stage_kv_gather_by_s_kv", {}):
+        return stage.t_mem_step_cyc, "auto:stage:kv_gather"
+
+    # auto without per-s_kv stage data falls back to the prediction-only
+    # bandwidth delivery period. Full-kernel T_KVwait is never read from profile
+    # JSON.
     return bw_step, "auto:bandwidth"
 
 
@@ -575,8 +755,33 @@ def build_stage_inputs(root: dict[str, Any], row: dict[str, Any], platform: Plat
     t_qk_path = pick(platform.qk_path_cyc, args.qk_path_cyc)
     t_pv_path = pick(platform.pv_path_cyc, args.pv_path_cyc)
     t_smb = pick(platform.t_smb_cyc, args.t_smb_cyc)
-    t_g_latency = pick(platform.t_g_latency_cyc, args.t_g_latency_cyc)
-    t_kv_wait = pick(platform.t_kv_wait_cyc, args.kv_wait_cyc)
+    stage_kv, _stage_kv_source = select_stage_kv_gather(args, s_kv)
+    stage_kv_warm, stage_kv_warm_source = select_stage_kv_warm(stage_kv, s_q)
+    stage_gather = stage_kv["gather"] if stage_kv else platform.t_g_latency_cyc
+    stage_kv_wait = stage_kv["w8_kv_wait"] if stage_kv else platform.t_kv_wait_cyc
+    stage_env_wait = (stage_kv.get("env_kv_wait") if stage_kv else None) or 0.0
+    stage_warm_gather = (
+        (stage_kv_warm.get("gather") if stage_kv_warm else None)
+        or (stage_kv.get("warm_gather") if stage_kv else None)
+        or stage_gather
+    )
+    stage_warm_env_wait = (
+        (stage_kv_warm.get("env_kv_wait") if stage_kv_warm else None)
+        or (stage_kv.get("warm_env_kv_wait") if stage_kv else None)
+        or 0.0
+    )
+    kernel_kv_s_q_used = (
+        int(stage_kv_warm["s_q"])
+        if stage_kv_warm and stage_kv_warm.get("s_q") is not None
+        else None
+    )
+    kernel_kv_iters_used = (
+        int(stage_kv_warm["iters"])
+        if stage_kv_warm and stage_kv_warm.get("iters") is not None
+        else (int(stage_kv["warm_iters"]) if stage_kv and stage_kv.get("warm_iters") is not None else None)
+    )
+    t_g_latency = pick(stage_gather, args.t_g_latency_cyc)
+    t_kv_wait = pick(stage_kv_wait, args.kv_wait_cyc)
     t_index_mask = pick(platform.t_index_mask_cyc, args.index_mask_cyc)
     t_p_empty_ready = pick(platform.t_p_empty_ready_cyc, args.p_empty_ready_cyc)
     t_s_o_full_ready = pick(platform.t_s_o_full_ready_cyc, args.s_o_full_ready_cyc)
@@ -587,7 +792,30 @@ def build_stage_inputs(root: dict[str, Any], row: dict[str, Any], platform: Plat
         args.tile_io_mode, n_blk, args.tile_io_auto_nblk
     )
     mem_bw = cycles_from_bytes(per_block_bytes, platform, active)
-    t_mem_step = mem_bw
+    t_mem_step = stage_env_wait if stage_env_wait > 0 else (t_g_latency if stage_kv else mem_bw)
+    if stage_warm_env_wait > 0:
+        t_kernel_mem_step = stage_warm_env_wait
+        kernel_mem_source = f"kernel:auto:{stage_kv_warm_source}"
+    elif stage_kv:
+        t_kernel_mem_step = t_mem_step
+        kernel_mem_source = "kernel:auto:stage:kv_gather_cold"
+    else:
+        t_kernel_mem_step = mem_bw
+        kernel_mem_source = "kernel:auto:bandwidth"
+    if args.kernel_mem_source == "bandwidth":
+        t_kernel_mem_step = mem_bw
+        kernel_mem_source = "kernel:bandwidth"
+    elif args.kernel_mem_source == "stage-kv":
+        t_kernel_mem_step = t_mem_step
+        kernel_mem_source = "kernel:stage:kv_gather_cold"
+    elif args.kernel_mem_source == "stage-kv-warm":
+        t_kernel_mem_step = stage_warm_env_wait if stage_warm_env_wait > 0 else (
+            float(stage_warm_gather) if stage_kv else mem_bw
+        )
+        kernel_mem_source = f"kernel:{stage_kv_warm_source}"
+    elif args.kernel_mem_source == "same":
+        t_kernel_mem_step = t_mem_step
+        kernel_mem_source = f"same:{args.mem_source}"
 
     fill_cyc = float(args.fill_cyc or 0.0) + cycles_from_bytes(fill_bytes, platform, active)
     drain_cyc = float(args.drain_cyc or 0.0) + cycles_from_bytes(drain_bytes, platform, active)
@@ -604,6 +832,7 @@ def build_stage_inputs(root: dict[str, Any], row: dict[str, Any], platform: Plat
         t_pv_issue_cyc=t_pv_issue,
         t_tc_step_cyc=t_tc_step,
         t_mem_step_cyc=t_mem_step,
+        t_kernel_mem_step_cyc=t_kernel_mem_step,
         t_index_mask_cyc=t_index_mask,
         t_qk_path_cyc=t_qk_path,
         t_pv_path_cyc=t_pv_path,
@@ -624,6 +853,9 @@ def build_stage_inputs(root: dict[str, Any], row: dict[str, Any], platform: Plat
         fill_cyc=fill_cyc,
         drain_cyc=drain_cyc,
         mem_source=args.mem_source,
+        kernel_mem_source=kernel_mem_source,
+        kernel_kv_s_q_used=kernel_kv_s_q_used,
+        kernel_kv_iters_used=kernel_kv_iters_used,
         tile_io_mode=eff_tile_io_mode,
         did_rescale=did_rescale,
     )
@@ -642,7 +874,7 @@ def avg(xs: list[float]) -> float:
 
 
 def trace_simulate(stage: StageInputs, platform: Platform, args: argparse.Namespace,
-                   active_clusters: int) -> dict[str, Any]:
+                   active_clusters: int, *, kernel: bool = False) -> dict[str, Any]:
     """Event-level max-plus model for one tile at a given active-cluster count.
 
     The recurrence mirrors phase1.cuh:
@@ -651,7 +883,7 @@ def trace_simulate(stage: StageInputs, platform: Platform, args: argparse.Namesp
       WG1/W9: 4-deep producer rings.
     """
     n = max(1, stage.n_blk)
-    mem_step, mem_source = mem_step_for_active(stage, platform, active_clusters, args)
+    mem_step, mem_source = mem_step_for_active(stage, platform, active_clusters, args, kernel=kernel)
     qk_issue_cost = stage.t_qk_issue_cyc
     pv_issue_cost = stage.t_pv_issue_cyc
 
@@ -767,9 +999,10 @@ def trace_simulate(stage: StageInputs, platform: Platform, args: argparse.Namesp
 
 
 def evaluate_stage(stage: StageInputs, platform: Platform, args: argparse.Namespace,
-                   active_clusters: int | None = None) -> tuple[ModelResult, float]:
+                   active_clusters: int | None = None, *, kernel: bool = False) -> tuple[ModelResult, float]:
     active = active_clusters or stage.active_clusters
-    mem_step, mem_source = mem_step_for_active(stage, platform, active, args)
+    mem_step, mem_source = mem_step_for_active(stage, platform, active, args, kernel=kernel)
+    kernel_mem_step, kernel_mem_source = mem_step_for_active(stage, platform, active, args, kernel=True)
 
     rec1 = stage.t_qk_path_cyc + stage.t_sma_cyc
     rec3 = stage.t_pv_path_cyc + stage.t_sm_late_cyc
@@ -803,7 +1036,7 @@ def evaluate_stage(stage: StageInputs, platform: Platform, args: argparse.Namesp
         bottleneck = rec_name
         regime = "FigB_recurrence"
     screening_ii = max(res_mii, rec_mii)
-    trace = trace_simulate(stage, platform, args, active)
+    trace = trace_simulate(stage, platform, args, active, kernel=kernel)
     ii = trace["ii"]
     tile_cyc = trace["tile_cyc"]
     pred_bottleneck = trace["bottleneck"]
@@ -823,6 +1056,7 @@ def evaluate_stage(stage: StageInputs, platform: Platform, args: argparse.Namesp
         waves=[],
         res_tc_cyc=stage.t_tc_step_cyc,
         res_mem_cyc=mem_step,
+        kernel_mem_cyc=kernel_mem_step,
         res_wg3_cyc=wg3_step,
         res_index_cyc=stage.t_index_mask_cyc,
         rec1_p_tmem_cyc=rec1,
@@ -847,7 +1081,13 @@ def evaluate_stage(stage: StageInputs, platform: Platform, args: argparse.Namesp
         tile_us=tile_cyc / (platform.clock_ghz * 1000.0),
         kernel_cyc=tile_cyc,
         kernel_us=tile_cyc / (platform.clock_ghz * 1000.0),
+        baseline_kernel_us=None,
+        kernel_error_pct=None,
+        kernel_abs_error_pct=None,
         mem_source=trace["mem_source"],
+        kernel_mem_source=kernel_mem_source,
+        kernel_kv_s_q_used=stage.kernel_kv_s_q_used,
+        kernel_kv_iters_used=stage.kernel_kv_iters_used,
         tile_io_mode=stage.tile_io_mode,
     )
     return result, tile_cyc
@@ -858,11 +1098,12 @@ def evaluate(stage: StageInputs, platform: Platform, args: argparse.Namespace) -
     waves = wave_active_counts(stage.s_q, platform, args.active_clusters)
     kernel_cyc = 0.0
     for active in waves:
-        wave_result, tile_cyc = evaluate_stage(stage, platform, args, active)
+        wave_result, tile_cyc = evaluate_stage(stage, platform, args, active, kernel=True)
         kernel_cyc += tile_cyc
         # Keep the steady-state/full-wave result for reported components.
         if active == stage.active_clusters:
-            full_result = wave_result
+            full_result.kernel_mem_cyc = wave_result.kernel_mem_cyc
+            full_result.kernel_mem_source = wave_result.kernel_mem_source
     full_result.waves = waves
     full_result.kernel_cyc = kernel_cyc
     full_result.kernel_us = kernel_cyc / (platform.clock_ghz * 1000.0)
@@ -891,7 +1132,8 @@ def print_table(results: list[ModelResult]) -> None:
         f"{'TC':>7} {'MEM':>8} {'WG3':>7} {'IDX':>6} | "
         f"{'rec1':>7} {'rec3':>7} {'rec4':>7} {'rec2':>7} | "
         f"{'wP':>6} {'wKV':>6} {'wSO':>6} | "
-        f"{'bottleneck':>17} {'regime':>16} | {'tile_us':>8} {'kernel_us':>10}"
+        f"{'bottleneck':>17} {'regime':>16} | "
+        f"{'tile_us':>8} {'kernel_us':>10} {'base_us':>9} {'kerr%':>7}"
     )
     print(hdr)
     print("-" * len(hdr))
@@ -907,7 +1149,8 @@ def print_table(results: list[ModelResult]) -> None:
             f"{fmt_num(r.trace_w8_wait_pempty_cyc,6)} {fmt_num(r.trace_w8_wait_kv_cyc,6)} "
             f"{fmt_num(r.trace_w8_wait_sofull_cyc,6)} | "
             f"{r.bottleneck:>17} {r.regime:>16} | "
-            f"{fmt_num(r.tile_us,8,2)} {fmt_num(r.kernel_us,10,2)}"
+            f"{fmt_num(r.tile_us,8,2)} {fmt_num(r.kernel_us,10,2)} "
+            f"{fmt_num(r.baseline_kernel_us,9,2)} {fmt_num(r.kernel_error_pct,7,1)}"
         )
 
 
@@ -927,6 +1170,7 @@ CSV_COLUMNS = [
     "ii_error_pct",
     "res_tc_cyc",
     "res_mem_cyc",
+    "kernel_mem_cyc",
     "res_wg3_cyc",
     "res_index_cyc",
     "rec1_p_tmem_cyc",
@@ -946,7 +1190,13 @@ CSV_COLUMNS = [
     "tile_us",
     "kernel_cyc",
     "kernel_us",
+    "baseline_kernel_us",
+    "kernel_error_pct",
+    "kernel_abs_error_pct",
     "mem_source",
+    "kernel_mem_source",
+    "kernel_kv_s_q_used",
+    "kernel_kv_iters_used",
     "tile_io_mode",
 ]
 
@@ -973,6 +1223,47 @@ def write_csv(results: list[ModelResult], path: Path) -> None:
         writer.writerows(result_to_csv_row(r) for r in results)
 
 
+def archive_outputs(args: argparse.Namespace, payload: dict[str, Any],
+                    results: list[ModelResult]) -> list[Path]:
+    """Save timestamped copies so the latest output files can be overwritten safely."""
+    if args.no_archive:
+        return []
+    if not args.output_json and not args.output_csv and args.archive_dir is None:
+        return []
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    if args.output_json:
+        base_dir = args.output_json.parent
+        stem = args.output_json.stem
+    elif args.output_csv:
+        base_dir = args.output_csv.parent
+        stem = args.output_csv.stem
+    else:
+        base_dir = REPO / "tools" / "eval" / "results"
+        stem = f"{payload['platform']['name']}_small_topk_model"
+    archive_dir = args.archive_dir or (base_dir / "archive")
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    archive_payload = dict(payload)
+    archive_payload["archive"] = {
+        "created_at": ts,
+        "argv": sys.argv,
+        "source_output_json": str(args.output_json) if args.output_json else None,
+        "source_output_csv": str(args.output_csv) if args.output_csv else None,
+    }
+
+    saved: list[Path] = []
+    json_path = archive_dir / f"{stem}_{ts}.json"
+    json_path.write_text(json.dumps(archive_payload, indent=2))
+    saved.append(json_path)
+
+    if args.output_csv:
+        csv_path = archive_dir / f"{stem}_{ts}.csv"
+        write_csv(results, csv_path)
+        saved.append(csv_path)
+    return saved
+
+
 def print_csv(results: list[ModelResult]) -> None:
     writer = csv.DictWriter(sys.stdout, fieldnames=CSV_COLUMNS, lineterminator="\n")
     writer.writeheader()
@@ -987,6 +1278,11 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--stages", type=Path,
                     help="measure_stages.py JSON: drive ALL stage durations from the measured "
                          "stage ukernels (stages/flashmla/prefill/small_topk) instead of presets")
+    ap.add_argument("--baseline", type=Path,
+                    help=("baseline JSON from tools/baseline/bench_baseline.py; if omitted, "
+                          "auto-discover tools/baseline/result/<device>_<clock>Mhz.json"))
+    ap.add_argument("--no-baseline-auto", action="store_true",
+                    help="do not auto-discover a baseline JSON")
     ap.add_argument("--tc-issue-mode", choices=["auto", "env", "env-cont", "contended", "solo"],
                     default="auto",
                     help="which tc_issue measurement to use; auto uses finite source-role env-cont")
@@ -995,6 +1291,10 @@ def parse_args() -> argparse.Namespace:
                     help="hardware preset; auto infers thor from filename, otherwise b200")
     ap.add_argument("--output-json", type=Path, help="write full model results as JSON")
     ap.add_argument("--output-csv", type=Path, help="write model prediction rows as CSV")
+    ap.add_argument("--archive-dir", type=Path,
+                    help="directory for timestamped result snapshots; defaults to <output-dir>/archive")
+    ap.add_argument("--no-archive", action="store_true",
+                    help="do not write timestamped snapshots of --output-json/--output-csv")
     ap.add_argument("--format", choices=["table", "json", "csv"], default="table")
     ap.add_argument("--prediction-model", choices=["trace"], default="trace",
                     help="prediction is always the event-level max-plus trace; screening is diagnostic only")
@@ -1049,8 +1349,14 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--fill-cyc", type=float, default=0.0)
     ap.add_argument("--drain-cyc", type=float, default=0.0)
 
-    ap.add_argument("--mem-source", choices=["auto", "bandwidth"], default="auto",
-                    help="auto uses fair-share bandwidth for T_mem_step; never profile T_KVwait")
+    ap.add_argument("--mem-source", choices=["auto", "bandwidth", "stage-kv"], default="auto",
+                    help=("auto uses per-s_kv stage KV-gather data when available, otherwise "
+                          "fair-share bandwidth for T_mem_step; bandwidth forces the older formula"))
+    ap.add_argument("--kernel-mem-source",
+                    choices=["auto", "same", "bandwidth", "stage-kv", "stage-kv-warm"],
+                    default="auto",
+                    help=("memory period for whole-kernel wave summation; auto uses warm_by_s_q "
+                          "or legacy warm_by_s_kv when present, while II/tile trace keeps --mem-source"))
     ap.add_argument("--tile-io-mode", choices=["auto", "per-block", "fill-drain", "ignore"],
                     default="auto",
                     help="how to account Q/O/LSE tile I/O")
@@ -1078,6 +1384,7 @@ def main() -> None:
         except ValueError as exc:
             raise SystemExit(str(exc)) from None
         args.stage_rescale_patterns = load_stage_rescale_patterns(args.stages)
+        args.stage_kv_gather_by_s_kv = load_stage_kv_gather_by_s_kv(args.stages)
         # Prologue (qload+UTCCP) and epilogue (O write-back) run on WG0 and OVERLAP with WG2's
         # n_blk-block inner loop (both are << n_blk*II), so in the persistent kernel they are
         # hidden in steady state -> fill/drain ~ 0. (The isolated qload_utccp/epilogue stages are
@@ -1087,6 +1394,7 @@ def main() -> None:
     else:
         platform = platform_from_args(args, args.input)
         args.stage_rescale_patterns = {}
+        args.stage_kv_gather_by_s_kv = {}
     tc_step = platform.tc_step_cyc
     if args.tc_step_cyc is not None:
         tc_step = args.tc_step_cyc
@@ -1095,6 +1403,18 @@ def main() -> None:
     for row in rows:
         stage = build_stage_inputs(root, row, platform, args, tc_step)
         results.append(evaluate(stage, platform, args))
+
+    baseline_path = resolve_baseline_path(args)
+    baseline_kernel_us = load_baseline_kernel_us(baseline_path)
+    attach_baseline(results, baseline_kernel_us)
+    kernel_abs_errors = [r.kernel_abs_error_pct for r in results if r.kernel_abs_error_pct is not None]
+    baseline_summary = {
+        "path": str(baseline_path) if baseline_path else None,
+        "rows_loaded": len(baseline_kernel_us),
+        "rows_matched": len(kernel_abs_errors),
+        "kernel_us_mape": (sum(kernel_abs_errors) / len(kernel_abs_errors)) if kernel_abs_errors else None,
+        "kernel_us_median_ape": statistics.median(kernel_abs_errors) if kernel_abs_errors else None,
+    }
 
     payload = {
         "model": "flashmla_small_topk_stage_model",
@@ -1111,10 +1431,24 @@ def main() -> None:
                 "DID_RESCALE bitmaps when present; never read profile did_rescale/rescale_frac"
             ),
             "prediction_engine": "event_level_max_plus_trace",
+            "kv_memory_policy": (
+                "II/tile trace uses the cold one-tile KV stage input; kernel_us wave summation "
+                "uses s_q-selected warm KV stage input when warm_by_s_q is present"
+            ),
         },
         "profile_input_audit": audit_profile_prediction_inputs(rows) if args.input else None,
+        "baseline_audit": baseline_summary,
         "stage_workload_signals": {
             "rescale_patterns_loaded": len(getattr(args, "stage_rescale_patterns", {})),
+            "kv_gather_s_kv_rows_loaded": len(getattr(args, "stage_kv_gather_by_s_kv", {})),
+            "kv_gather_warm_s_kv_rows_loaded": sum(
+                1 for rec in getattr(args, "stage_kv_gather_by_s_kv", {}).values()
+                if rec.get("warm_env_kv_wait") is not None
+            ),
+            "kv_gather_warm_s_q_rows_loaded": sum(
+                len(rec.get("warm_by_s_q") or {})
+                for rec in getattr(args, "stage_kv_gather_by_s_kv", {}).values()
+            ),
         },
         "platform": asdict(platform),
         "tc_step_cyc_used": tc_step,
@@ -1136,6 +1470,7 @@ def main() -> None:
         args.output_json.write_text(json.dumps(payload, indent=2))
     if args.output_csv:
         write_csv(results, args.output_csv)
+    archived = archive_outputs(args, payload, results)
 
     if args.format == "json":
         print(json.dumps(payload, indent=2))
@@ -1147,6 +1482,8 @@ def main() -> None:
             print(f"\nwrote {args.output_json}")
         if args.output_csv:
             print(f"\nwrote {args.output_csv}")
+        for path in archived:
+            print(f"\narchived {path}")
 
 
 if __name__ == "__main__":

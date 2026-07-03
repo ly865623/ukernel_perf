@@ -18,6 +18,7 @@ build/
 # Large profiler reports (regenerable; keep out of git)
 *.ncu-rep
 *.nsys-rep
+tools/eval/results/archive/
 
 # Editor / OS
 .DS_Store

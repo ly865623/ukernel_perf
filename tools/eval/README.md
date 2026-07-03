@@ -136,7 +136,8 @@ Important fields to look for:
 - `tc_issue.qk_issue_window_env_cont`
 - `tc_issue.pv_issue_window_env_cont`
 - `tc_issue.qk_done_latency_env_cont` and `tc_issue.pv_done_latency_env_cont`
-- `kv_gather.gather` and `kv_gather.w8_kv_wait`
+- `kv_gather.gather`, `kv_gather.w8_kv_wait`, `kv_gather.env_kv_wait`,
+  `kv_gather.warm_by_s_q`, and legacy `kv_gather.warm_by_s_kv`
 - `qk_mma.obs_wg3_env` and `qk_mma.obs_env`
 - `pv_mma.obs_wg3_env` and `pv_mma.obs_env`
 - `softmax.t_sma`, `softmax.t_smtail_base`, `softmax.t_smlate_base`,
@@ -146,6 +147,14 @@ Important fields to look for:
 `workload_signals.rescale_patterns` stores only workload/data-dependent rescale
 bits. It must not contain full-kernel timing fields such as `obs_QK`,
 `T_SMlate`, `T_KVwait`, or `II`.
+
+`measure_stages.py` runs `kv_gather` once for the cold/tile window and then a
+warm sweep. The primary run uses `--iters ceil(topk/64)` to match the one-tile
+source profiler window. By default, the warm sweep derives one run per `--s-q`
+as `iters = ceil(s_q / kv_clusters) * (topk // 64)` and saves it as
+`warm_by_s_q`; the model uses the row's actual `s_q` to select the warm KV
+gather latency for whole-kernel baseline modeling. Use `--kv-iters N` or
+explicit `--kv-warm-iters ...` only for diagnostics.
 
 ## 4. Produce Model Predictions
 
@@ -178,6 +187,18 @@ python tools/eval/small_topk_stage_model.py \
   --output-json tools/eval/results/thor_small_topk_model.json \
   --format table
 ```
+
+When `--output-json` or `--output-csv` is used, the script also writes timestamped
+snapshots under `<output-dir>/archive/` by default. Use `--no-archive` for throwaway
+runs or `--archive-dir <dir>` to choose a different history directory.
+
+The model also tries to attach whole-kernel baseline latency. By default it
+auto-discovers `tools/baseline/result/<device>_<clock>Mhz.json` from the stage
+measurement JSON, or falls back to the platform default clock. Use `--baseline
+<path>` to force a baseline file, or `--no-baseline-auto` to emit prediction-only
+rows. When a matching `(s_q, s_kv, topk)` row is found, JSON/CSV results include
+`baseline_kernel_us`, `kernel_error_pct`, and `kernel_abs_error_pct`; the JSON
+payload also includes `baseline_audit.kernel_us_mape`.
 
 Prediction-only mode, without an observed profile:
 
